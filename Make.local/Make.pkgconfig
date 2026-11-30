@@ -2,8 +2,8 @@
 # ======================================================
 # Auto-detects HDF5 using pkg-config with intelligent fallbacks
 #
-# Usage: Copy this file to ../Makefile.config
-#        cp Make.local/Make.pkgconfig ../Makefile.config
+# Usage: select it in ../Makefile.config (do not copy it there), e.g.
+#        include ${SRC}/../Make.local/Make.pkgconfig
 
 PKG_CONFIG ?= pkg-config
 HAVE_PKGCONFIG := $(shell command -v $(PKG_CONFIG) >/dev/null 2>&1 && echo yes)

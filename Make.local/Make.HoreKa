@@ -1,11 +1,11 @@
 # Phlegethon Build Configuration - HoreKa Cluster
 # =====================================================
 #
-# Usage: Copy this file to ../Makefile.config
-#        cp Make.local/Make.HoreKa ../Makefile.config
+# Usage: select it in ../Makefile.config (do not copy it there), e.g.
+#        include ${SRC}/../Make.local/Make.HoreKa
 
 FC = mpifort
-FFLAGS = -O3 -mtune=native -march=native -ftree-vectorize -ftree-vectorizer-verbose=0 -funroll-loops -fforce-addr -Wall -Wextra
+FFLAGS = -O3 -mtune=native -march=native -ftree-vectorize -funroll-loops -Wall -Wextra
 FFLAGS += $(shell pkg-config --cflags ompi-f90)
 
 INCLUDE = -I/software/all/lib/hdf5/1.14_gnu_13_openmpi_5.0/include

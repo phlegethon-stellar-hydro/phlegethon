@@ -1,11 +1,11 @@
 # Phlegethon Build Configuration - Giovanni Leidi's System
 # ==========================================================
 # 
-# Usage: Copy this file to ../Makefile.config
-#        cp Make.local/Make.leidi ../Makefile.config
+# Usage: select it in ../Makefile.config (do not copy it there), e.g.
+#        include ${SRC}/../Make.local/Make.leidi
 
 FC = mpifort
-FFLAGS = -O3 -mtune=native -march=native -ftree-vectorize -ftree-vectorizer-verbose=0 -funroll-loops -fforce-addr -Wall -Wextra
+FFLAGS = -O3 -mtune=native -march=native -ftree-vectorize -funroll-loops -Wall -Wextra
 INCLUDE = -I/home/giovanni-leidi/HDF5/built-fortran/include
 LIBS = -L/home/giovanni-leidi/HDF5/built-fortran/lib
 HDF5_LIB = -lhdf5 -lhdf5_fortran -lz

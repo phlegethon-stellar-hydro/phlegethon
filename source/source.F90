@@ -330,14 +330,14 @@ module source
 #ifdef pig_Xhi_make
   pig_Xhi_make
 #else
-  0.0_rp
+  0.723_rp
 #endif
 
  integer, parameter :: pig_nX = &
 #ifdef pig_nX_make
   pig_nX_make
 #else
-  1
+  11
 #endif
 #endif
 
@@ -380,7 +380,7 @@ module source
   1
 #endif
 
- real(kind=rp) :: gmg_omega = &
+ real(kind=rp), parameter :: gmg_omega = &
 #ifdef gmg_omega_make
   gmg_omega_make
 #else
@@ -411,6 +411,20 @@ module source
   nn_Tmin_make
 #else
   0.0_rp
+#endif
+
+ integer, parameter :: nn_max_iter = &
+#ifdef nn_max_iter_make
+  nn_max_iter_make
+#else
+  100
+#endif
+
+ integer, parameter :: nn_max_lin_iter = &
+#ifdef nn_max_lin_iter_make
+  nn_max_lin_iter_make
+#else
+  1000
 #endif
 
  real(kind=rp), parameter :: boost_reacs = &
@@ -577,12 +591,6 @@ module source
 #else
   1.5_rp
 #endif
- integer, parameter :: rays_nvars = &
-#ifdef USE_MHD
- nvars_make + 2*sdims + 1
-#else
- nvars_make + sdims + 1
-#endif
 #endif
 
 #ifdef SAVE_SPHERICAL_PROJECTIONS
@@ -624,6 +632,15 @@ module source
   nvars_make
 #else
   sdims+2+nas
+#endif
+
+#ifdef SAVE_RAYS
+ integer, parameter :: rays_nvars = &
+#ifdef USE_MHD
+ nvars + 2*sdims + 1
+#else
+ nvars + sdims + 1
+#endif
 #endif
 
  !>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
@@ -795,22 +812,23 @@ module source
 #else
  CONST_RGAS = 8.31446261815324e7_rp, &
 #endif
- CONST_RAD = 7.565767381646406e-15_rp, &
+ CONST_RAD = 7.565733250280004e-15_rp, &
 #ifdef CONST_GRAV_UNITY
  CONST_GRAV = 1.0_rp, &
 #else
- CONST_GRAV = 6.67428e-8_rp, &
+ CONST_GRAV = 6.67430e-8_rp, &
 #endif
+ ! CODATA 2022 / exact 2019 SI values (cgs). CONST_RGAS = CONST_AV*CONST_KB exactly.
  CONST_RSUN = 6.95660e10_rp, &
  CONST_PI = 3.141592653589793238_rp, &
  CONST_C = 2.99792458e10_rp, &
  CONST_C2 = 8.987551787368177e20_rp, &
  CONST_AV = 6.02214076e23_rp, &
- CONST_QE = 4.8032042712e-10_rp, &
- CONST_KB = 1.380650424e-16_rp, & 
- CONST_NAV_MEV_TO_ERG = 9.648533007578216e+17_rp, &
- CONST_H = 6.62606896e-27_rp, &
- CONST_MU = 1.660538782e-24_rp
+ CONST_QE = 4.803204712570263e-10_rp, &
+ CONST_KB = 1.380649e-16_rp, &
+ CONST_NAV_MEV_TO_ERG = 9.648533212331002e+17_rp, &
+ CONST_H = 6.62607015e-27_rp, &
+ CONST_MU = 1.66053906892e-24_rp
 
 #ifdef USE_COULOMB_CORRECTIONS
  real(kind=rp), parameter :: &
@@ -1444,6 +1462,22 @@ contains
 #endif
 
     call mpi_init(ierr)
+
+    call mpi_comm_size(MPI_COMM_WORLD,mgrid%wsize,ierr)
+    call mpi_comm_rank(MPI_COMM_WORLD,mgrid%rankl,ierr)
+
+    if( (mgrid%wsize /= ddx1*ddx2*ddx3) .or. &
+        (mod(nx1,ddx1) /= 0) .or. (mod(nx2,ddx2) /= 0) .or. (mod(nx3,ddx3) /= 0) .or. &
+        (nx1/ddx1 < 1) .or. (nx2/ddx2 < 1) .or. (nx3/ddx3 < 1) .or. &
+        ((sdims==2) .and. (ddx3/=1)) ) then
+     if(mgrid%rankl==master_rank) then
+      write(*,'("initialize_simulation: inconsistent domain decomposition")')
+      write(*,'("  MPI ranks = ",I0,", ddx1*ddx2*ddx3 = ",I0)') mgrid%wsize,ddx1*ddx2*ddx3
+      write(*,'("  nx = ",3(I0,1X),", ddx = ",3(I0,1X))') nx1,nx2,nx3,ddx1,ddx2,ddx3
+      write(*,'("  nx1/ddx1, nx2/ddx2, nx3/ddx3 must be integers >= 1")')
+     end if
+     call mpi_abort(MPI_COMM_WORLD,1,ierr)
+    end if
 
     reorder = .true.
 
@@ -2141,6 +2175,14 @@ contains
     lgrid%ru%gm = gamma_ad
     lgrid%ru%mu = mu
 
+#ifdef USE_GRAVITY
+#if defined(EVOLVE_ETOT) || defined(USE_GRAVITY_SOLVER)
+    ! background density subtracted from the source of the Poisson equation;
+    ! may be overwritten in app.F90 after initialize_simulation
+    lgrid%gs_rho_bg = rp0
+#endif
+#endif
+
 #ifdef GEOMETRY_CUBED_SPHERE
     allocate(lgrid%ru%nn(1)%val(1:sdims,lx1:ux1+1))
     allocate(lgrid%ru%nn(2)%val(1:sdims,lx2:ux2+1))
@@ -2677,7 +2719,7 @@ contains
  ! COMMUNICATION SUBROUTINES
  !>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
- subroutine communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3,gst,vec,communicate_corners)
+ subroutine communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3,gst,vec,communicate_corners,stag,only_dir)
     type(mpigrid), intent(in) :: mgrid
     integer, intent(in) :: lx1,ux1,lx2,ux2,lx3,ux3,gst
     real(kind=rp), intent(inout) :: vec( &
@@ -2690,6 +2732,12 @@ contains
     lx3-gst:ux3+gst)
 #endif
     logical, intent(in) :: communicate_corners
+    ! stag (optional): direction (1..3) in which vec is face-centred. The caller then passes
+    ! the face range (e.g. lx1..ux1+1); the last face is shared with the next rank and must
+    ! not be sent, so that ghost faces receive the neighbour's faces at the right offset.
+    integer, intent(in), optional :: stag
+    ! only_dir (optional): exchange ghost cells along this direction only
+    integer, intent(in), optional :: only_dir
 
     integer, dimension(3) :: sizes,subsizes,rstarts,sstarts
     integer :: ghost,is,prev_mpi,next_mpi,prev,next,ierror,itmp
@@ -2705,6 +2753,7 @@ contains
     type :: cache_entry_t
        integer :: lx1,ux1,lx2,ux2,lx3,ux3,gst
        logical :: corners
+       integer :: stag
        logical :: has_type(2,3) = .false.
        integer :: sendtype(2,3)
        integer :: recvtype(2,3)
@@ -2712,7 +2761,7 @@ contains
 
     type(cache_entry_t), save :: cache(cache_max)
     integer, save :: ncache = 0
-    integer :: icache
+    integer :: icache,istag
 
     if(communicate_corners) then
       ghost = gst
@@ -2734,11 +2783,17 @@ contains
 
     sizes(:) = ubound(vec)-lbound(vec)+1
 
+    istag = 0
+    if(present(stag)) istag = stag
+
     icache = find_cache_entry()
     if (icache==0) icache = new_cache_entry()
 
     do is=1,sdims
 
+     if(present(only_dir)) then
+      if(is/=only_dir) cycle
+     end if
      if ((.not.mgrid%periodic(is)).and.(mgrid%bricks(is)==1)) cycle
 
      call mpi_cart_shift(mgrid%comm_cart,int(is-1),1,prev_mpi,next_mpi,ierror)
@@ -2767,6 +2822,10 @@ contains
 
      si1(is) = i2(is)-gst+1
      si2(is) = i2(is)
+     if(is==istag) then
+      si1(is) = si1(is)-1
+      si2(is) = si2(is)-1
+     end if
 
      ri1(is) = i1(is)-gst
      ri2(is) = i1(is)-1
@@ -2840,6 +2899,10 @@ contains
 
       si1(is) = i1(is)
       si2(is) = i1(is)+gst-1
+      if(is==istag) then
+       si1(is) = si1(is)+1
+       si2(is) = si2(is)+1
+      end if
 
       ri1(is) = i2(is)+1
       ri2(is) = i2(is)+gst
@@ -2865,7 +2928,8 @@ contains
        if (cache(ii)%lx1==lx1 .and. cache(ii)%ux1==ux1 .and. &
            cache(ii)%lx2==lx2 .and. cache(ii)%ux2==ux2 .and. &
            cache(ii)%lx3==lx3 .and. cache(ii)%ux3==ux3 .and. &
-           cache(ii)%gst==gst .and. (cache(ii)%corners.eqv.communicate_corners)) then
+           cache(ii)%gst==gst .and. (cache(ii)%corners.eqv.communicate_corners) .and. &
+           cache(ii)%stag==istag) then
         idx = ii
         return
        end if
@@ -2884,12 +2948,13 @@ contains
       cache(idx)%lx3 = lx3; cache(idx)%ux3 = ux3
       cache(idx)%gst = gst
       cache(idx)%corners = communicate_corners
+      cache(idx)%stag = istag
       cache(idx)%has_type = .false.
     end function new_cache_entry
 
  end subroutine communicate_array
 
- subroutine communicate_ndarray(mgrid,nv,lx1,ux1,lx2,ux2,lx3,ux3,gst,vec,communicate_corners)
+ subroutine communicate_ndarray(mgrid,nv,lx1,ux1,lx2,ux2,lx3,ux3,gst,vec,communicate_corners,stag,only_dir)
     type(mpigrid), intent(in) :: mgrid
     integer, intent(in) :: nv,lx1,ux1,lx2,ux2,lx3,ux3,gst
     real(kind=rp), intent(inout) :: vec(1:nv, &
@@ -2902,6 +2967,12 @@ contains
     lx3-gst:ux3+gst)
 #endif
     logical, intent(in) :: communicate_corners
+    ! stag (optional): direction (1..3) in which vec is face-centred. The caller then passes
+    ! the face range (e.g. lx1..ux1+1); the last face is shared with the next rank and must
+    ! not be sent, so that ghost faces receive the neighbour's faces at the right offset.
+    integer, intent(in), optional :: stag
+    ! only_dir (optional): exchange ghost cells along this direction only
+    integer, intent(in), optional :: only_dir
 
     integer, dimension(4) :: sizes,subsizes,rstarts,sstarts
     integer :: ghost,is,prev_mpi,next_mpi,prev,next,ierror,itmp
@@ -2917,6 +2988,7 @@ contains
     type :: cache_entry_t
        integer :: nv,lx1,ux1,lx2,ux2,lx3,ux3,gst
        logical :: corners
+       integer :: stag
        logical :: has_type(2,3) = .false.
        integer :: sendtype(2,3)
        integer :: recvtype(2,3)
@@ -2924,7 +2996,7 @@ contains
 
     type(cache_entry_t), save :: cache(cache_max)
     integer, save :: ncache = 0
-    integer :: icache
+    integer :: icache,istag
 
     if(communicate_corners) then
       ghost = gst
@@ -2946,11 +3018,17 @@ contains
 
     sizes(:) = ubound(vec)-lbound(vec)+1
 
+    istag = 0
+    if(present(stag)) istag = stag
+
     icache = find_cache_entry()
     if (icache==0) icache = new_cache_entry()
 
     do is=1,sdims
 
+     if(present(only_dir)) then
+      if(is/=only_dir) cycle
+     end if
      if ((.not.mgrid%periodic(is)).and.(mgrid%bricks(is)==1)) cycle
 
      call mpi_cart_shift(mgrid%comm_cart,int(is-1),1,prev_mpi,next_mpi,ierror)
@@ -2979,6 +3057,10 @@ contains
 
      si1(is) = i2(is)-gst+1
      si2(is) = i2(is)
+     if(is==istag) then
+      si1(is) = si1(is)-1
+      si2(is) = si2(is)-1
+     end if
 
      ri1(is) = i1(is)-gst
      ri2(is) = i1(is)-1
@@ -3056,6 +3138,10 @@ contains
 
       si1(is) = i1(is)
       si2(is) = i1(is)+gst-1
+      if(is==istag) then
+       si1(is) = si1(is)+1
+       si2(is) = si2(is)+1
+      end if
 
       ri1(is) = i2(is)+1
       ri2(is) = i2(is)+gst
@@ -3081,7 +3167,8 @@ contains
        if (cache(ii)%nv==nv .and. cache(ii)%lx1==lx1 .and. cache(ii)%ux1==ux1 .and. &
            cache(ii)%lx2==lx2 .and. cache(ii)%ux2==ux2 .and. &
            cache(ii)%lx3==lx3 .and. cache(ii)%ux3==ux3 .and. &
-           cache(ii)%gst==gst .and. (cache(ii)%corners.eqv.communicate_corners)) then
+           cache(ii)%gst==gst .and. (cache(ii)%corners.eqv.communicate_corners) .and. &
+           cache(ii)%stag==istag) then
         idx = ii
         return
        end if
@@ -3101,6 +3188,7 @@ contains
       cache(idx)%lx3 = lx3; cache(idx)%ux3 = ux3
       cache(idx)%gst = gst
       cache(idx)%corners = communicate_corners
+      cache(idx)%stag = istag
       cache(idx)%has_type = .false.
     end function new_cache_entry
 
@@ -3159,6 +3247,11 @@ contains
     call hdf5_annotate_rp(h5,id,"dt",lgrid%dt)
     call hdf5_annotate_rp(h5,id,"smax",lgrid%smax)
     call hdf5_annotate_ip(h5,id,"step",lgrid%step)
+    ! restart files store per-rank blocks: record the decomposition so that
+    ! read_restart can refuse a restart with a different layout
+    call hdf5_annotate_ip(h5,id,"ddx1",ddx1)
+    call hdf5_annotate_ip(h5,id,"ddx2",ddx2)
+    call hdf5_annotate_ip(h5,id,"ddx3",ddx3)
 
 #ifdef DNS_STS
     call hdf5_annotate_rp(h5,id,"dt_dns",lgrid%dt_dns)
@@ -3389,10 +3482,12 @@ contains
 
     integer :: error
     integer(HID_T) :: file_id,group_id,plist_id
-    
+    logical :: dd_exists
+    integer :: dd_file(3)
+
     write(h5%filename, "('./restarts/restart_n',I0.5,'.h5')") lgrid%step
 
-#ifdef USE_SINGLE_PRECISION 
+#ifdef USE_SINGLE_PRECISION
 #ifdef LITTLE_ENDIAN
     h5%pref_dtypef = H5T_IEEE_F32LE
 #endif
@@ -3426,6 +3521,18 @@ contains
     call h5pclose_f(plist_id,error)
 
     call h5gopen_f(file_id,"grid",group_id,error)
+
+    call h5lexists_f(group_id,"ddx1",dd_exists,error)
+    if(dd_exists) then
+     call read_ip(h5,group_id,"ddx1",dd_file(1))
+     call read_ip(h5,group_id,"ddx2",dd_file(2))
+     call read_ip(h5,group_id,"ddx3",dd_file(3))
+     if((dd_file(1)/=ddx1) .or. (dd_file(2)/=ddx2) .or. (dd_file(3)/=ddx3)) then
+      if(mgrid%rankl==master_rank) write(*,'("read_restart: ",A," was written with ddx = ",3(I0,1X), &
+      & "but this run uses ddx = ",3(I0,1X))') trim(h5%filename),dd_file,ddx1,ddx2,ddx3
+      call mpi_abort(mgrid%comm_cart,1,error)
+     end if
+    end if
 
     call  read_ndarray(h5,group_id,'prim',mgrid,nvars,&
     mgrid%i1(1),mgrid%i2(1),&
@@ -4166,13 +4273,15 @@ contains
      end do
     end do
 
+    ! rays are already rebinned (rays_nx*_comp): pass is_restart=1 so that compression_factor
+    ! is not applied a second time; ivol is only a shape-conforming placeholder here
     call hdf5_write_ndarray(h5,id,"rays",mgrid,rays_nvars, &
     mgrid%rays_i1(1),mgrid%rays_i2(1),mgrid%rays_i1(2),mgrid%rays_i2(2), &
-    mgrid%rays_i1(3),mgrid%rays_i2(3),0,lgrid%rays(1,:,:,:),lgrid%rays,0)
+    mgrid%rays_i1(3),mgrid%rays_i2(3),0,lgrid%ivol,lgrid%rays,1)
 
     call hdf5_write_ndarray(h5,id,"rays_conv",mgrid,rays_nvars-sdims, &
     mgrid%rays_i1(1),mgrid%rays_i2(1),mgrid%rays_i1(2),mgrid%rays_i2(2), &
-    mgrid%rays_i1(3),mgrid%rays_i2(3),0,lgrid%rays_conv(1,:,:,:),lgrid%rays_conv,0)
+    mgrid%rays_i1(3),mgrid%rays_i2(3),0,lgrid%ivol,lgrid%rays_conv,1)
 
     call h5gclose_f(id,error)
     call h5fclose_f(h5%file_id,error)
@@ -5380,6 +5489,9 @@ contains
     integer :: error,ip
     integer(HID_T) :: id,plist_id
     character(len=filename_size) :: filename
+
+    ip = 0
+    filename = ''
 
     write(h5%filename, "('./planes/planes_n',I0.5,'.h5')") lgrid%step
 
@@ -6832,25 +6944,26 @@ contains
          dr = rpl-rm
          zm = lgrid%coords_x2(2,i,j,k)
          zpl = lgrid%coords_x2(2,i,j+1,k)
-         tmp = dr*(zpl-zm)
+         ! axisymmetric cell volume 2*pi*R*dR*dz (the factor R was missing)
+         tmp = rp2*CONST_PI*rph*(rpl+rm)*dr*(zpl-zm)
 #endif
 
 #ifdef GEOMETRY_2D_SPHERICAL
-         r = lgrid%r(i,j,k)
-         sin_theta = lgrid%sin_theta(i,j,k)
+         ! exact axisymmetric cell volume
          rm = lgrid%r_x1(i,j,k)
          rpl = lgrid%r_x1(i+1,j,k)
-         dr = rpl-rm
-         tmp = r*r*sin_theta*dr*lgrid%dx2*rp2*CONST_PI
+         r = lgrid%x2l + real(j-1,kind=rp)*lgrid%dx2
+         sin_theta = cos(r)-cos(r+lgrid%dx2)
+         tmp = rp2*CONST_PI*othird*(rpl*rpl*rpl-rm*rm*rm)*sin_theta
 #endif
 
 #ifdef GEOMETRY_3D_SPHERICAL
-         r = lgrid%r(i,j,k)
-         sin_theta = lgrid%sin_theta(i,j,k)
+         ! exact cell volume
          rm = lgrid%r_x1(i,j,k)
          rpl = lgrid%r_x1(i+1,j,k)
-         dr = rpl-rm
-         tmp = r*r*sin_theta*dr*lgrid%dx2*lgrid%dx3
+         r = lgrid%x2l + real(j-1,kind=rp)*lgrid%dx2
+         sin_theta = cos(r)-cos(r+lgrid%dx2)
+         tmp = othird*(rpl*rpl*rpl-rm*rm*rm)*sin_theta*lgrid%dx3
 #endif
 
 #ifndef GEOMETRY_CUBED_SPHERE
@@ -7401,19 +7514,19 @@ contains
      call compute_hyperbolic_dt(mgrid,lgrid) 
 
 #ifdef SAVE_RPROFS
-     lgrid%rprofs_dstep_dump = nint(rprofs_dt_dump/lgrid%dt)
+     lgrid%rprofs_dstep_dump = max(1,nint(rprofs_dt_dump/lgrid%dt))
 #endif
 
 #ifdef SAVE_RAYS
-     lgrid%rays_dstep_dump = nint(rays_dt_dump/lgrid%dt)
+     lgrid%rays_dstep_dump = max(1,nint(rays_dt_dump/lgrid%dt))
 #endif
 
 #ifdef SAVE_PLANES
-     lgrid%planes_dstep_dump = nint(planes_dt_dump/lgrid%dt)
+     lgrid%planes_dstep_dump = max(1,nint(planes_dt_dump/lgrid%dt))
 #endif
 
 #ifdef SAVE_SPHERICAL_PROJECTIONS
-     lgrid%spj_dstep_dump = nint(spj_dt_dump/lgrid%dt)
+     lgrid%spj_dstep_dump = max(1,nint(spj_dt_dump/lgrid%dt))
 #endif
 
 #ifdef USE_GRAVITY
@@ -8313,18 +8426,9 @@ contains
 
 #endif
 
-#if defined(USE_SHOCK_FLATTENING) || defined(USE_USERDEF_SHOCK_FLATTENING)
+     ! corner ghost cells are needed by the CT corner EMFs, shock flattening and the
+     ! explicit viscous/resistive stencils; they are always exchanged
      communicate_corners = .true.
-#else
-#ifdef USE_MHD
-     communicate_corners = .true.
-#else
-     communicate_corners = .true. 
-#endif
-#endif
-#ifdef DNS_EXPLICIT
-     communicate_corners = .true.
-#endif
 
 #ifdef ENFORCE_BARRIERS
      call mpi_barrier(mgrid%comm_cart,ierr)
@@ -9127,7 +9231,7 @@ contains
 
      do k=lx3,ux3
       do j=lx2,ux2
-       do i=lx1-1,ux1+1
+       do i=lx1-ngc+1,ux1+ngc-1
 
         if(lgrid%is_solid(i,j,k)==0) then
 
@@ -9154,7 +9258,7 @@ contains
 
 #ifdef HSE_BCS
           rho = lgrid%prim(i_rho,i,j,k)
-          lgrid%prim(i_p,i-1,j,k) = lgrid%prim(i_p,i,j,k)-rho*lgrid%grav(1,i,j,k)*lgrid%dx1
+          lgrid%prim(i_p,i-1,j,k) = lgrid%prim(i_p,i,j,k)-rho*lgrid%grav(1,i,j,k)*(lgrid%coords(1,i,j,k)-lgrid%coords(1,i-1,j,k))
           lgrid%prim(i_rho,i-1,j,k) = rp2*rho-lgrid%prim(i_rho,i+1,j,k)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
           lgrid%temp(i-1,j,k) = rp2*lgrid%temp(i,j,k)-lgrid%temp(i+1,j,k)
@@ -9165,7 +9269,7 @@ contains
 #endif
 #endif
 
-          if((lgrid%is_solid(i+1,j,k)==0) .and. (i>=lx1)) then
+          if((lgrid%is_solid(i+1,j,k)==0) .and. (i-2>=lx1-ngc)) then
 
            do iv=1,nvars
             lgrid%prim(iv,i-2,j,k)=bc_fac(iv)*lgrid%prim(iv,i+1,j,k)
@@ -9188,7 +9292,7 @@ contains
 
 #ifdef HSE_BCS
            rho = lgrid%prim(i_rho,i,j,k)
-           lgrid%prim(i_p,i-2,j,k) = lgrid%prim(i_p,i,j,k)-rp2*rho*lgrid%grav(1,i,j,k)*lgrid%dx1
+           lgrid%prim(i_p,i-2,j,k) = lgrid%prim(i_p,i,j,k)-rho*lgrid%grav(1,i,j,k)*(lgrid%coords(1,i,j,k)-lgrid%coords(1,i-2,j,k))
            lgrid%prim(i_rho,i-2,j,k) = rp3*rho-rp2*lgrid%prim(i_rho,i+1,j,k)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
            lgrid%temp(i-2,j,k) = rp3*lgrid%temp(i,j,k)-rp2*lgrid%temp(i+1,j,k)
@@ -9226,7 +9330,7 @@ contains
 
 #ifdef HSE_BCS
           rho = lgrid%prim(i_rho,i,j,k)
-          lgrid%prim(i_p,i+1,j,k) = lgrid%prim(i_p,i,j,k)+rho*lgrid%grav(1,i,j,k)*lgrid%dx1
+          lgrid%prim(i_p,i+1,j,k) = lgrid%prim(i_p,i,j,k)+rho*lgrid%grav(1,i,j,k)*(lgrid%coords(1,i+1,j,k)-lgrid%coords(1,i,j,k))
           lgrid%prim(i_rho,i+1,j,k) = rp2*rho-lgrid%prim(i_rho,i-1,j,k)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
           lgrid%temp(i+1,j,k) = rp2*lgrid%temp(i,j,k)-lgrid%temp(i-1,j,k)
@@ -9237,7 +9341,7 @@ contains
 #endif
 #endif
 
-          if((lgrid%is_solid(i-1,j,k)==0) .and. (i<=ux1)) then
+          if((lgrid%is_solid(i-1,j,k)==0) .and. (i+2<=ux1+ngc)) then
 
            do iv=1,nvars
             lgrid%prim(iv,i+2,j,k)=bc_fac(iv)*lgrid%prim(iv,i-1,j,k)
@@ -9260,7 +9364,7 @@ contains
 
 #ifdef HSE_BCS
            rho = lgrid%prim(i_rho,i,j,k)
-           lgrid%prim(i_p,i+2,j,k) = lgrid%prim(i_p,i,j,k)+rp2*rho*lgrid%grav(1,i,j,k)*lgrid%dx1
+           lgrid%prim(i_p,i+2,j,k) = lgrid%prim(i_p,i,j,k)+rho*lgrid%grav(1,i,j,k)*(lgrid%coords(1,i+2,j,k)-lgrid%coords(1,i,j,k))
            lgrid%prim(i_rho,i+2,j,k) = rp3*rho-rp2*lgrid%prim(i_rho,i-1,j,k)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
            lgrid%temp(i+2,j,k) = rp3*lgrid%temp(i,j,k)-rp2*lgrid%temp(i-1,j,k)
@@ -9280,6 +9384,24 @@ contains
        end do
       end do
      end do
+
+     ! The fill above writes each solid cell from the nearest fluid cells (last write wins,
+     ! in ascending order). Every owned cell sees the same writers as in a serial run; ghost
+     ! cells owned by a neighbouring rank are now replaced by the owner's values, so the
+     ! result does not depend on the domain decomposition.
+#ifdef ENFORCE_BARRIERS
+     call mpi_barrier(mgrid%comm_cart,ierr)
+#endif
+     call communicate_ndarray(mgrid,nvars,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%prim,.false.,only_dir=1)
+#ifdef USE_MHD
+     call communicate_ndarray(mgrid,sdims,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%b_cc,.false.,only_dir=1)
+#endif
+#if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
+     call communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%temp,.false.,only_dir=1)
+#endif
+#ifdef USE_FASTEOS
+     call communicate_ndarray(mgrid,2,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%gammaf,.false.,only_dir=1)
+#endif
 
 #endif
 
@@ -10153,8 +10275,16 @@ contains
 #endif
          lgrid%emf_x1(3,i,j,k) = -lgrid%fbx1(2,i)
 
-         tmp = rph*(lgrid%qLx1(i_rho,i)+lgrid%qRx1(i_rho,i))*lgrid%smax
-         mach = lgrid%fx1(i_rho,i) / tmp
+         ! local face Mach number of the mass flux, M = (rho v)/(rho c), with c^2 = Gamma p/rho
+         ! (previously normalised by rho*smax, which made the threshold dimensional)
+         tmp = rph*(lgrid%qLx1(i_rho,i)+lgrid%qRx1(i_rho,i))
+         tmp1 = rph*(lgrid%qLx1(i_p,i)+lgrid%qRx1(i_p,i))
+#ifdef USE_FASTEOS
+         tmp2 = rph*(lgrid%ru%gammafL(1)%val(i_gammac,i)+lgrid%ru%gammafR(1)%val(i_gammac,i))
+#else
+         tmp2 = lgrid%gm
+#endif
+         mach = lgrid%fx1(i_rho,i) / (tmp*sqrt(tmp2*tmp1/tmp))
 
          sgn = rp0
          if(mach>Mach_ct) then
@@ -10344,7 +10474,7 @@ contains
 #endif
 
      do k=lx3,ux3
-      do j=lx2-1,ux2+1
+      do j=lx2-ngc+1,ux2+ngc-1
        do i=lx1,ux1
 
         if(lgrid%is_solid(i,j,k)==0) then
@@ -10372,7 +10502,7 @@ contains
 
 #ifdef HSE_BCS
           rho = lgrid%prim(i_rho,i,j,k)
-          lgrid%prim(i_p,i,j-1,k) = lgrid%prim(i_p,i,j,k)-rho*lgrid%grav(2,i,j,k)*lgrid%dx2
+          lgrid%prim(i_p,i,j-1,k) = lgrid%prim(i_p,i,j,k)-rho*lgrid%grav(2,i,j,k)*(lgrid%coords(2,i,j,k)-lgrid%coords(2,i,j-1,k))
           lgrid%prim(i_rho,i,j-1,k) = rp2*rho-lgrid%prim(i_rho,i,j+1,k)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
           lgrid%temp(i,j-1,k) = rp2*lgrid%temp(i,j,k)-lgrid%temp(i,j+1,k)
@@ -10383,7 +10513,7 @@ contains
 #endif
 #endif
 
-          if((lgrid%is_solid(i,j+1,k)==0) .and. (j>=lx2)) then
+          if((lgrid%is_solid(i,j+1,k)==0) .and. (j-2>=lx2-ngc)) then
 
            do iv=1,nvars
             lgrid%prim(iv,i,j-2,k)=bc_fac(iv)*lgrid%prim(iv,i,j+1,k)
@@ -10406,7 +10536,7 @@ contains
 
 #ifdef HSE_BCS
            rho = lgrid%prim(i_rho,i,j,k)
-           lgrid%prim(i_p,i,j-2,k) = lgrid%prim(i_p,i,j,k)-rp2*rho*lgrid%grav(2,i,j,k)*lgrid%dx2
+           lgrid%prim(i_p,i,j-2,k) = lgrid%prim(i_p,i,j,k)-rho*lgrid%grav(2,i,j,k)*(lgrid%coords(2,i,j,k)-lgrid%coords(2,i,j-2,k))
            lgrid%prim(i_rho,i,j-2,k) = rp3*rho-rp2*lgrid%prim(i_rho,i,j+1,k)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
            lgrid%temp(i,j-2,k) = rp3*lgrid%temp(i,j,k)-lgrid%temp(i,j+1,k)
@@ -10444,7 +10574,7 @@ contains
 
 #ifdef HSE_BCS
           rho = lgrid%prim(i_rho,i,j,k)
-          lgrid%prim(i_p,i,j+1,k) = lgrid%prim(i_p,i,j,k)+rho*lgrid%grav(2,i,j,k)*lgrid%dx2
+          lgrid%prim(i_p,i,j+1,k) = lgrid%prim(i_p,i,j,k)+rho*lgrid%grav(2,i,j,k)*(lgrid%coords(2,i,j+1,k)-lgrid%coords(2,i,j,k))
           lgrid%prim(i_rho,i,j+1,k) = rp2*rho-lgrid%prim(i_rho,i,j-1,k)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
           lgrid%temp(i,j+1,k) = rp2*lgrid%temp(i,j,k)-lgrid%temp(i,j-1,k)
@@ -10455,7 +10585,7 @@ contains
 #endif
 #endif
 
-          if((lgrid%is_solid(i,j-1,k)==0) .and. (j<=ux2)) then
+          if((lgrid%is_solid(i,j-1,k)==0) .and. (j+2<=ux2+ngc)) then
 
            do iv=1,nvars
             lgrid%prim(iv,i,j+2,k)=bc_fac(iv)*lgrid%prim(iv,i,j-1,k)
@@ -10478,7 +10608,7 @@ contains
 
 #ifdef HSE_BCS
            rho = lgrid%prim(i_rho,i,j,k)
-           lgrid%prim(i_p,i,j+2,k) = lgrid%prim(i_p,i,j,k)+rp2*rho*lgrid%grav(2,i,j,k)*lgrid%dx2
+           lgrid%prim(i_p,i,j+2,k) = lgrid%prim(i_p,i,j,k)+rho*lgrid%grav(2,i,j,k)*(lgrid%coords(2,i,j+2,k)-lgrid%coords(2,i,j,k))
            lgrid%prim(i_rho,i,j+2,k) = rp3*rho-rp2*lgrid%prim(i_rho,i,j-1,k)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
            lgrid%temp(i,j+2,k) = rp3*lgrid%temp(i,j,k)-rp2*lgrid%temp(i,j-1,k)
@@ -10498,6 +10628,24 @@ contains
        end do
       end do
      end do
+
+     ! The fill above writes each solid cell from the nearest fluid cells (last write wins,
+     ! in ascending order). Every owned cell sees the same writers as in a serial run; ghost
+     ! cells owned by a neighbouring rank are now replaced by the owner's values, so the
+     ! result does not depend on the domain decomposition.
+#ifdef ENFORCE_BARRIERS
+     call mpi_barrier(mgrid%comm_cart,ierr)
+#endif
+     call communicate_ndarray(mgrid,nvars,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%prim,.false.,only_dir=2)
+#ifdef USE_MHD
+     call communicate_ndarray(mgrid,sdims,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%b_cc,.false.,only_dir=2)
+#endif
+#if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
+     call communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%temp,.false.,only_dir=2)
+#endif
+#ifdef USE_FASTEOS
+     call communicate_ndarray(mgrid,2,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%gammaf,.false.,only_dir=2)
+#endif
 
 #endif
 
@@ -11408,8 +11556,16 @@ contains
 #endif
          lgrid%emf_x2(3,i,j,k) = lgrid%fbx2(1,j)
           
-         tmp = rph*(lgrid%qLx2(i_rho,j)+lgrid%qRx2(i_rho,j))*lgrid%smax
-         mach = lgrid%fx2(i_rho,j) / tmp
+         ! local face Mach number of the mass flux, M = (rho v)/(rho c), with c^2 = Gamma p/rho
+         ! (previously normalised by rho*smax, which made the threshold dimensional)
+         tmp = rph*(lgrid%qLx2(i_rho,j)+lgrid%qRx2(i_rho,j))
+         tmp1 = rph*(lgrid%qLx2(i_p,j)+lgrid%qRx2(i_p,j))
+#ifdef USE_FASTEOS
+         tmp2 = rph*(lgrid%ru%gammafL(2)%val(i_gammac,j)+lgrid%ru%gammafR(2)%val(i_gammac,j))
+#else
+         tmp2 = lgrid%gm
+#endif
+         mach = lgrid%fx2(i_rho,j) / (tmp*sqrt(tmp2*tmp1/tmp))
 
          sgn = rp0
          if(mach>Mach_ct) then
@@ -11603,7 +11759,7 @@ contains
      bc_facb(3) = -rp1
 #endif
 
-     do k=lx3-1,ux3+1
+     do k=lx3-ngc+1,ux3+ngc-1
       do j=lx2,ux2
        do i=lx1,ux1
 
@@ -11632,7 +11788,7 @@ contains
 
 #ifdef HSE_BCS
           rho = lgrid%prim(i_rho,i,j,k)
-          lgrid%prim(i_p,i,j,k-1) = lgrid%prim(i_p,i,j,k)-rho*lgrid%grav(3,i,j,k)*lgrid%dx3
+          lgrid%prim(i_p,i,j,k-1) = lgrid%prim(i_p,i,j,k)-rho*lgrid%grav(3,i,j,k)*(lgrid%coords(3,i,j,k)-lgrid%coords(3,i,j,k-1))
           lgrid%prim(i_rho,i,j,k-1) = rp2*rho-lgrid%prim(i_rho,i,j,k+1)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
           lgrid%temp(i,j,k-1) = rp2*lgrid%temp(i,j,k)-lgrid%temp(i,j,k+1)
@@ -11643,7 +11799,7 @@ contains
 #endif
 #endif
 
-          if((lgrid%is_solid(i,j,k+1)==0) .and. (k>=lx3)) then
+          if((lgrid%is_solid(i,j,k+1)==0) .and. (k-2>=lx3-ngc)) then
 
            do iv=1,nvars
             lgrid%prim(iv,i,j,k-2)=bc_fac(iv)*lgrid%prim(iv,i,j,k+1)
@@ -11666,7 +11822,7 @@ contains
 
 #ifdef HSE_BCS
            rho = lgrid%prim(i_rho,i,j,k)
-           lgrid%prim(i_p,i,j,k-2) = lgrid%prim(i_p,i,j,k)-rp2*rho*lgrid%grav(3,i,j,k)*lgrid%dx3
+           lgrid%prim(i_p,i,j,k-2) = lgrid%prim(i_p,i,j,k)-rho*lgrid%grav(3,i,j,k)*(lgrid%coords(3,i,j,k)-lgrid%coords(3,i,j,k-2))
            lgrid%prim(i_rho,i,j,k-2) = rp3*rho-rp2*lgrid%prim(i_rho,i,j,k+1)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
            lgrid%temp(i,j,k-2) = rp3*lgrid%temp(i,j,k)-rp2*lgrid%temp(i,j,k+1)
@@ -11704,7 +11860,7 @@ contains
 
 #ifdef HSE_BCS
           rho = lgrid%prim(i_rho,i,j,k)
-          lgrid%prim(i_p,i,j,k+1) = lgrid%prim(i_p,i,j,k)+rho*lgrid%grav(3,i,j,k)*lgrid%dx3
+          lgrid%prim(i_p,i,j,k+1) = lgrid%prim(i_p,i,j,k)+rho*lgrid%grav(3,i,j,k)*(lgrid%coords(3,i,j,k+1)-lgrid%coords(3,i,j,k))
           lgrid%prim(i_rho,i,j,k+1) = rp2*rho-lgrid%prim(i_rho,i,j,k-1)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
           lgrid%temp(i,j,k+1) = rp2*lgrid%temp(i,j,k)-lgrid%temp(i,j,k-1)
@@ -11715,7 +11871,7 @@ contains
 #endif          
 #endif
 
-          if((lgrid%is_solid(i,j,k-1)==0) .and. (k<=ux3)) then
+          if((lgrid%is_solid(i,j,k-1)==0) .and. (k+2<=ux3+ngc)) then
 
            do iv=1,nvars
             lgrid%prim(iv,i,j,k+2)=bc_fac(iv)*lgrid%prim(iv,i,j,k-1)
@@ -11738,7 +11894,7 @@ contains
 
 #ifdef HSE_BCS
            rho = lgrid%prim(i_rho,i,j,k)
-           lgrid%prim(i_p,i,j,k+2) = lgrid%prim(i_p,i,j,k)+rp2*rho*lgrid%grav(3,i,j,k)*lgrid%dx3
+           lgrid%prim(i_p,i,j,k+2) = lgrid%prim(i_p,i,j,k)+rho*lgrid%grav(3,i,j,k)*(lgrid%coords(3,i,j,k+2)-lgrid%coords(3,i,j,k))
            lgrid%prim(i_rho,i,j,k+2) = rp3*rho-rp2*lgrid%prim(i_rho,i,j,k-1)
 #if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
            lgrid%temp(i,j,k+2) = rp3*lgrid%temp(i,j,k)-rp2*lgrid%temp(i,j,k-1)
@@ -11758,6 +11914,24 @@ contains
        end do
       end do
      end do
+
+     ! The fill above writes each solid cell from the nearest fluid cells (last write wins,
+     ! in ascending order). Every owned cell sees the same writers as in a serial run; ghost
+     ! cells owned by a neighbouring rank are now replaced by the owner's values, so the
+     ! result does not depend on the domain decomposition.
+#ifdef ENFORCE_BARRIERS
+     call mpi_barrier(mgrid%comm_cart,ierr)
+#endif
+     call communicate_ndarray(mgrid,nvars,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%prim,.false.,only_dir=3)
+#ifdef USE_MHD
+     call communicate_ndarray(mgrid,sdims,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%b_cc,.false.,only_dir=3)
+#endif
+#if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
+     call communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%temp,.false.,only_dir=3)
+#endif
+#ifdef USE_FASTEOS
+     call communicate_ndarray(mgrid,2,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%gammaf,.false.,only_dir=3)
+#endif
 
 #endif
 
@@ -12613,8 +12787,16 @@ contains
          lgrid%emf_x3(2,i,j,k) = -lgrid%fbx3(1,k)
          lgrid%emf_x3(3,i,j,k) = rp0
 
-         tmp = rph*(lgrid%qLx3(i_rho,k)+lgrid%qRx3(i_rho,k))*lgrid%smax
-         mach = lgrid%fx3(i_rho,k) / tmp
+         ! local face Mach number of the mass flux, M = (rho v)/(rho c), with c^2 = Gamma p/rho
+         ! (previously normalised by rho*smax, which made the threshold dimensional)
+         tmp = rph*(lgrid%qLx3(i_rho,k)+lgrid%qRx3(i_rho,k))
+         tmp1 = rph*(lgrid%qLx3(i_p,k)+lgrid%qRx3(i_p,k))
+#ifdef USE_FASTEOS
+         tmp2 = rph*(lgrid%ru%gammafL(3)%val(i_gammac,k)+lgrid%ru%gammafR(3)%val(i_gammac,k))
+#else
+         tmp2 = lgrid%gm
+#endif
+         mach = lgrid%fx3(i_rho,k) / (tmp*sqrt(tmp2*tmp1/tmp))
 
          sgn = rp0
          if(mach>Mach_ct) then
@@ -13226,16 +13408,16 @@ contains
 #ifdef ENFORCE_BARRIERS
      call mpi_barrier(mgrid%comm_cart,ierr)
 #endif
-     call communicate_ndarray(mgrid,3,lx1,ux1+1,lx2,ux2,lx3,ux3,1,lgrid%emf_x1,.false.)
-     call communicate_ndarray(mgrid,3,lx1,ux1,lx2,ux2+1,lx3,ux3,1,lgrid%emf_x2,.false.)
+     call communicate_ndarray(mgrid,3,lx1,ux1+1,lx2,ux2,lx3,ux3,1,lgrid%emf_x1,.false.,1)
+     call communicate_ndarray(mgrid,3,lx1,ux1,lx2,ux2+1,lx3,ux3,1,lgrid%emf_x2,.false.,2)
 #if sdims_make==3
-     call communicate_ndarray(mgrid,3,lx1,ux1,lx2,ux2,lx3,ux3+1,1,lgrid%emf_x3,.false.)
+     call communicate_ndarray(mgrid,3,lx1,ux1,lx2,ux2,lx3,ux3+1,1,lgrid%emf_x3,.false.,3)
 #endif
      
-     call communicate_array(mgrid,lx1,ux1+1,lx2,ux2,lx3,ux3,1,lgrid%sign_frho_x1,.false.)
-     call communicate_array(mgrid,lx1,ux1,lx2,ux2+1,lx3,ux3,1,lgrid%sign_frho_x2,.false.)
+     call communicate_array(mgrid,lx1,ux1+1,lx2,ux2,lx3,ux3,1,lgrid%sign_frho_x1,.false.,1)
+     call communicate_array(mgrid,lx1,ux1,lx2,ux2+1,lx3,ux3,1,lgrid%sign_frho_x2,.false.,2)
 #if sdims_make==3
-     call communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3+1,1,lgrid%sign_frho_x3,.false.)
+     call communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3+1,1,lgrid%sign_frho_x3,.false.,3)
 #endif
  
 #ifndef USE_INTERNAL_BOUNDARIES
@@ -14079,6 +14261,8 @@ contains
         sin_theta_m = lgrid%sin_theta_cor(i,j,k)
         sin_theta_p = lgrid%sin_theta_cor(i,j+1,k)
 
+        ! in 2D spherical geometry coords_x1(1,...) = r*sin(theta) at the x1-face centre,
+        ! i.e. this is (1/(r sin(theta))) d(sin(theta) E_phi)/d(theta)
         x = lgrid%coords_x1(1,i,j,k)
 
         tmp = &
@@ -14427,17 +14611,17 @@ contains
       do k=lx3,ux3
        do j=lx2,ux2
 
-         lgrid%prim(i_rho,lx1-1,j,k) = rp2*lgrid%prim(i_rho,lx1,j,k)-lgrid%prim(i_rho,lx1+1,j,k)
+         lgrid%prim(i_rho,lx1-1,j,k) = bc_extrap_pos(lgrid%prim(i_rho,lx1,j,k),lgrid%prim(i_rho,lx1+1,j,k))
 
 #ifdef FIX_TEMPERATURE_AT_X1L
 #ifdef USE_WB
-         lgrid%temp(lx1-1,j,k) = rp2*lgrid%eq_prim_x1(ieq_T,lx1,j,k)-lgrid%temp(lx1,j,k)
+         lgrid%temp(lx1-1,j,k) = bc_fixed_ghost(lgrid%eq_prim_x1(ieq_T,lx1,j,k),lgrid%temp(lx1,j,k))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,lx1-1,j,k) = & 
          rp2*lgrid%eq_prim_x1(ieq_T,lx1,j,k)-lgrid%eq_prim_cc(ieq_T,lx1,j,k)
 #endif
 #else
-         lgrid%temp(lx1-1,j,k) = rp2*lgrid%Tl(1)-lgrid%temp(lx1,j,k)
+         lgrid%temp(lx1-1,j,k) = bc_fixed_ghost(lgrid%Tl(1),lgrid%temp(lx1,j,k))
 #endif
 #else
          lgrid%temp(lx1-1,j,k) = lgrid%temp(lx1,j,k)
@@ -14460,17 +14644,17 @@ contains
       do k=lx3,ux3
        do j=lx2,ux2
 
-         lgrid%prim(i_rho,ux1+1,j,k) = rp2*lgrid%prim(i_rho,ux1,j,k)-lgrid%prim(i_rho,ux1-1,j,k)
+         lgrid%prim(i_rho,ux1+1,j,k) = bc_extrap_pos(lgrid%prim(i_rho,ux1,j,k),lgrid%prim(i_rho,ux1-1,j,k))
       
 #ifdef FIX_TEMPERATURE_AT_X1U
 #ifdef USE_WB
-         lgrid%temp(ux1+1,j,k) = rp2*lgrid%eq_prim_x1(ieq_T,ux1+1,j,k)-lgrid%temp(ux1,j,k)
+         lgrid%temp(ux1+1,j,k) = bc_fixed_ghost(lgrid%eq_prim_x1(ieq_T,ux1+1,j,k),lgrid%temp(ux1,j,k))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,ux1+1,j,k) = & 
          rp2*lgrid%eq_prim_x1(ieq_T,ux1+1,j,k)-lgrid%eq_prim_cc(ieq_T,ux1,j,k)
 #endif
 #else
-         lgrid%temp(ux1+1,j,k) = rp2*lgrid%Tu(1)-lgrid%temp(ux1,j,k)
+         lgrid%temp(ux1+1,j,k) = bc_fixed_ghost(lgrid%Tu(1),lgrid%temp(ux1,j,k))
 #endif
 #else
          lgrid%temp(ux1+1,j,k) = lgrid%temp(ux1,j,k)
@@ -14493,17 +14677,17 @@ contains
       do k=lx3,ux3
        do i=lx1,ux1
 
-         lgrid%prim(i_rho,i,lx2-1,k) = rp2*lgrid%prim(i_rho,i,lx2,k)-lgrid%prim(i_rho,i,lx2+1,k)
+         lgrid%prim(i_rho,i,lx2-1,k) = bc_extrap_pos(lgrid%prim(i_rho,i,lx2,k),lgrid%prim(i_rho,i,lx2+1,k))
       
 #ifdef FIX_TEMPERATURE_AT_X2L
 #ifdef USE_WB
-         lgrid%temp(i,lx2-1,k) = rp2*lgrid%eq_prim_x2(ieq_T,i,lx2,k)-lgrid%temp(i,lx2,k)
+         lgrid%temp(i,lx2-1,k) = bc_fixed_ghost(lgrid%eq_prim_x2(ieq_T,i,lx2,k),lgrid%temp(i,lx2,k))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,i,lx2-1,k) = &
          rp2*lgrid%eq_prim_x2(ieq_T,i,lx2,k)-lgrid%eq_prim_cc(ieq_T,i,lx2,k)
 #endif
 #else
-         lgrid%temp(i,lx2-1,k) = rp2*lgrid%Tl(2)-lgrid%temp(i,lx2,k)
+         lgrid%temp(i,lx2-1,k) = bc_fixed_ghost(lgrid%Tl(2),lgrid%temp(i,lx2,k))
 #endif
 #else
          lgrid%temp(i,lx2-1,k) = lgrid%temp(i,lx2,k)
@@ -14526,17 +14710,17 @@ contains
       do k=lx3,ux3
        do i=lx1,ux1
 
-         lgrid%prim(i_rho,i,ux2+1,k) = rp2*lgrid%prim(i_rho,i,ux2,k)-lgrid%prim(i_rho,i,ux2-1,k)
+         lgrid%prim(i_rho,i,ux2+1,k) = bc_extrap_pos(lgrid%prim(i_rho,i,ux2,k),lgrid%prim(i_rho,i,ux2-1,k))
       
 #ifdef FIX_TEMPERATURE_AT_X2U
 #ifdef USE_WB
-         lgrid%temp(i,ux2+1,k) = rp2*lgrid%eq_prim_x2(ieq_T,i,ux2+1,k)-lgrid%temp(i,ux2,k)
+         lgrid%temp(i,ux2+1,k) = bc_fixed_ghost(lgrid%eq_prim_x2(ieq_T,i,ux2+1,k),lgrid%temp(i,ux2,k))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,i,ux2+1,k) = &
          rp2*lgrid%eq_prim_x2(ieq_T,i,ux2+1,k)-lgrid%eq_prim_cc(ieq_T,i,ux2,k)
 #endif
 #else
-         lgrid%temp(i,ux2+1,k) = rp2*lgrid%Tu(2)-lgrid%temp(i,ux2,k)
+         lgrid%temp(i,ux2+1,k) = bc_fixed_ghost(lgrid%Tu(2),lgrid%temp(i,ux2,k))
 #endif
 #else
          lgrid%temp(i,ux2+1,k) = lgrid%temp(i,ux2,k)
@@ -14561,17 +14745,17 @@ contains
       do j=lx2,ux2
        do i=lx1,ux1
 
-         lgrid%prim(i_rho,i,j,lx3-1) = rp2*lgrid%prim(i_rho,i,j,lx3)-lgrid%prim(i_rho,i,j,lx3+1)
+         lgrid%prim(i_rho,i,j,lx3-1) = bc_extrap_pos(lgrid%prim(i_rho,i,j,lx3),lgrid%prim(i_rho,i,j,lx3+1))
       
 #ifdef FIX_TEMPERATURE_AT_X3L
 #ifdef USE_WB
-         lgrid%temp(i,j,lx3-1) = rp2*lgrid%eq_prim_x3(ieq_T,i,j,lx3)-lgrid%temp(i,j,lx3)
+         lgrid%temp(i,j,lx3-1) = bc_fixed_ghost(lgrid%eq_prim_x3(ieq_T,i,j,lx3),lgrid%temp(i,j,lx3))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,i,j,lx3-1) = &
          rp2*lgrid%eq_prim_x3(ieq_T,i,j,lx3)-lgrid%eq_prim_cc(ieq_T,i,j,lx3)
 #endif
 #else
-         lgrid%temp(i,j,lx3-1) = rp2*lgrid%Tl(3)-lgrid%temp(i,j,lx3)
+         lgrid%temp(i,j,lx3-1) = bc_fixed_ghost(lgrid%Tl(3),lgrid%temp(i,j,lx3))
 #endif
 #else
          lgrid%temp(i,j,lx3-1) = lgrid%temp(i,j,lx3)
@@ -14594,17 +14778,17 @@ contains
       do j=lx2,ux2
        do i=lx1,ux1
 
-         lgrid%prim(i_rho,i,j,ux3+1) = rp2*lgrid%prim(i_rho,i,j,ux3)-lgrid%prim(i_rho,i,j,ux3-1)
+         lgrid%prim(i_rho,i,j,ux3+1) = bc_extrap_pos(lgrid%prim(i_rho,i,j,ux3),lgrid%prim(i_rho,i,j,ux3-1))
       
 #ifdef FIX_TEMPERATURE_AT_X3U
 #ifdef USE_WB
-         lgrid%temp(i,j,ux3+1) = rp2*lgrid%eq_prim_x3(ieq_T,i,j,ux3+1)-lgrid%temp(i,j,ux3)
+         lgrid%temp(i,j,ux3+1) = bc_fixed_ghost(lgrid%eq_prim_x3(ieq_T,i,j,ux3+1),lgrid%temp(i,j,ux3))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,i,j,ux3+1) = &
          rp2*lgrid%eq_prim_x3(ieq_T,i,j,ux3+1)-lgrid%eq_prim_cc(ieq_T,i,j,ux3)
 #endif
 #else
-         lgrid%temp(i,j,ux3+1) = rp2*lgrid%Tu(3)-lgrid%temp(i,j,ux3)
+         lgrid%temp(i,j,ux3+1) = bc_fixed_ghost(lgrid%Tu(3),lgrid%temp(i,j,ux3))
 #endif
 #else
          lgrid%temp(i,j,ux3+1) = lgrid%temp(i,j,ux3)
@@ -14637,7 +14821,7 @@ contains
           lgrid%prim(i_rho,i-1,j,k)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i+1,j,k)
 #ifdef FIX_TEMPERATURE_AT_X1L
 #ifdef USE_WB
-          lgrid%temp(i-1,j,k) = rp2*lgrid%eq_prim_x1(ieq_T,i,j,k)-lgrid%temp(i,j,k)
+          lgrid%temp(i-1,j,k) = bc_fixed_ghost(lgrid%eq_prim_x1(ieq_T,i,j,k),lgrid%temp(i,j,k))
 #endif
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i-1,j,k) = &
@@ -14658,7 +14842,7 @@ contains
           lgrid%prim(i_rho,i+1,j,k)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i-1,j,k)
 #ifdef FIX_TEMPERATURE_AT_X1U
 #ifdef USE_WB
-          lgrid%temp(i+1,j,k) = rp2*lgrid%eq_prim_x1(ieq_T,i+1,j,k)-lgrid%temp(i,j,k)
+          lgrid%temp(i+1,j,k) = bc_fixed_ghost(lgrid%eq_prim_x1(ieq_T,i+1,j,k),lgrid%temp(i,j,k))
 #endif          
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i+1,j,k) = &
@@ -14782,7 +14966,7 @@ contains
           lgrid%prim(i_rho,i,j-1,k)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i,j+1,k)
 #ifdef FIX_TEMPERATURE_AT_X2L
 #ifdef USE_WB
-          lgrid%temp(i,j-1,k) = rp2*lgrid%eq_prim_x2(ieq_T,i,j,k)-lgrid%temp(i,j,k)
+          lgrid%temp(i,j-1,k) = bc_fixed_ghost(lgrid%eq_prim_x2(ieq_T,i,j,k),lgrid%temp(i,j,k))
 #endif          
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i,j-1,k) = &
@@ -14803,7 +14987,7 @@ contains
           lgrid%prim(i_rho,i,j+1,k)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i,j-1,k)
 #ifdef FIX_TEMPERATURE_AT_X2U
 #ifdef USE_WB
-          lgrid%temp(i,j+1,k) = rp2*lgrid%eq_prim_x2(ieq_T,i,j+1,k)-lgrid%temp(i,j,k)
+          lgrid%temp(i,j+1,k) = bc_fixed_ghost(lgrid%eq_prim_x2(ieq_T,i,j+1,k),lgrid%temp(i,j,k))
 #endif          
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i,j+1,k) = &
@@ -14923,7 +15107,7 @@ contains
           lgrid%prim(i_rho,i,j,k-1)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i,j,k+1)
 #ifdef FIX_TEMPERATURE_AT_X3L
 #ifdef USE_WB
-          lgrid%temp(i,j,k-1) = rp2*lgrid%eq_prim_x3(ieq_T,i,j,k)-lgrid%temp(i,j,k)
+          lgrid%temp(i,j,k-1) = bc_fixed_ghost(lgrid%eq_prim_x3(ieq_T,i,j,k),lgrid%temp(i,j,k))
 #endif          
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i,j,k-1) = &
@@ -14944,7 +15128,7 @@ contains
           lgrid%prim(i_rho,i,j,k+1)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i,j,k-1)
 #ifdef FIX_TEMPERATURE_AT_X3U
 #ifdef USE_WB
-          lgrid%temp(i,j,k+1) = rp2*lgrid%eq_prim_x3(ieq_T,i,j,k+1)-lgrid%temp(i,j,k)
+          lgrid%temp(i,j,k+1) = bc_fixed_ghost(lgrid%eq_prim_x3(ieq_T,i,j,k+1),lgrid%temp(i,j,k))
 #endif          
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i,j,k+1) = &
@@ -15361,7 +15545,7 @@ contains
 #ifdef ADVECT_SPECIES
        inv_mu = rp0
        do ierr=1,nspecies
-         inv_mu = inv_mu + lgrid%prim(i_as1+ierr,i,j,k)*(lgrid%Z(ierr)+rp1)/lgrid%A(ierr)
+         inv_mu = inv_mu + lgrid%prim(i_as1+ierr-1,i,j,k)*(lgrid%Z(ierr)+rp1)/lgrid%A(ierr)
        end do
 #endif
 #elif defined(HELMHOLTZ_EOS)
@@ -16695,7 +16879,7 @@ contains
 
 #ifdef USE_PRAD
 #ifndef USE_FASTEOS
-   real(kind=rp) :: tmp1,tmp2,Res0,Res_prad,dRes_dT
+   real(kind=rp) :: tmp,tmp1,tmp2,Res0,Res_prad,dRes_dT
    integer :: iter
 #endif
 #endif
@@ -21590,6 +21774,8 @@ subroutine compute_ct_res(mgrid,lgrid)
         sin_theta_m = lgrid%sin_theta_cor(i,j,k)
         sin_theta_p = lgrid%sin_theta_cor(i,j+1,k)
 
+        ! in 2D spherical geometry coords_x1(1,...) = r*sin(theta) at the x1-face centre,
+        ! i.e. this is (1/(r sin(theta))) d(sin(theta) E_phi)/d(theta)
         x = lgrid%coords_x1(1,i,j,k)
 
         tmp = &
@@ -22429,10 +22615,10 @@ subroutine bcs_staggered_bfield(mgrid,lgrid)
 #ifdef ENFORCE_BARRIERS
   call mpi_barrier(mgrid%comm_cart,ierr) 
 #endif
- call communicate_array(mgrid,lx1,ux1+1,lx2,ux2,lx3,ux3,1,lgrid%b_x1,.false.)
- call communicate_array(mgrid,lx1,ux1,lx2,ux2+1,lx3,ux3,1,lgrid%b_x2,.false.)
+ call communicate_array(mgrid,lx1,ux1+1,lx2,ux2,lx3,ux3,1,lgrid%b_x1,.false.,1)
+ call communicate_array(mgrid,lx1,ux1,lx2,ux2+1,lx3,ux3,1,lgrid%b_x2,.false.,2)
 #if sdims_make==3
- call communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3+1,1,lgrid%b_x3,.false.)
+ call communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3+1,1,lgrid%b_x3,.false.,3)
 #endif
 
 #ifndef USE_INTERNAL_BOUNDARIES
@@ -23421,7 +23607,7 @@ end subroutine bcs_dns
   integer :: lx1,ux1,lx2,ux2,lx3,ux3
   integer :: i_sts,nstages 
 
-  real(kind=rp) :: b0,b1,w1,mut1,bjm2,bjm1,bj,muj,mutj,nuj,ajm1,gammatj,fac,tmp1,tmp2
+  real(kind=rp) :: b0,b1,w1,mut1,bjm2,bjm1,bj,muj,mutj,nuj,ajm1,gammatj,fac,tmp,tmp1,tmp2
   real(kind=rp) :: igmm1,eint,p,rho,T,inv_mu,gm,mu,half_dt,pgas,beta,gmm1,sound,cv
   real(kind=rp) :: dp_drho,dp_deps,sound2
   real(kind=rp) :: ye,inv_abar,abar,zbar,inv_rho,vx1,vx2,vx3,rhoe
@@ -23478,6 +23664,7 @@ end subroutine bcs_dns
   ux3 = mgrid%i2(3)
 
   fac = lgrid%dt/lgrid%dt_dns
+  tmp = rp0
   tmp1 = rp0
   tmp2 = rp0
 
@@ -23991,7 +24178,7 @@ end subroutine bcs_dns
 #endif
 #elif defined(PIG_XVAR_EOS)
       tmp1 = lgrid%prim(i_as1,i,j,k)
-      call  pig_xvar_rhoT_given_full(rho,T,tmp,p,eint,sound,cv)
+      call  pig_xvar_rhoT_given_full(rho,T,tmp1,p,eint,sound,cv)
       eint = rho*eint
       lgrid%prim(i_p,i,j,k) = p
       lgrid%eint(i,j,k) = eint
@@ -24269,9 +24456,9 @@ end subroutine bcs_dns
         abar = rp1/inv_abar
         zbar = abar*ye
 
-#ifdef USE_WB
-        if(rho*ye>rhol_eos) then
-#endif 
+        ! keep rho*ye inside the Helmholtz table (previously, with USE_WB, cells below
+        ! the table edge were skipped and kept a stale/uninitialised opacity)
+        rho = min(max(rho,(rp1+em9)*rhol_eos/ye),(rp1-em9)*rhoh_eos/ye)
 
         call  helm_rhoT_given_extra(rho,T,abar,zbar,pep,eta,xf)
 
@@ -24288,10 +24475,6 @@ end subroutine bcs_dns
         opac)
 
         lgrid%kappa(i,j,k) = opac
-
-#ifdef USE_WB
-        endif
-#endif 
 
      end do
     end do
@@ -25184,7 +25367,7 @@ end subroutine bcs_dns
 #endif
 #elif defined(PIG_XVAR_EOS)
       tmp1 = lgrid%prim(i_as1,i,j,k)
-      call  pig_xvar_rhoT_given_full(rho,T,tmp,p,eint,sound,cv)
+      call  pig_xvar_rhoT_given_full(rho,T,tmp1,p,eint,sound,cv)
       eint = rho*eint
       lgrid%prim(i_p,i,j,k) = p
       lgrid%eint(i,j,k) = eint
@@ -25198,7 +25381,7 @@ end subroutine bcs_dns
       CONST_RGAS*rho*T*inv_mu
 
 #ifdef STS_EVOLVE_TEMP
-      lgrid%eint(i_p,i,j,k) = &
+      lgrid%eint(i,j,k) = &
       CONST_RGAS*rho*T*inv_mu*igmm1
 #endif
 
@@ -25260,7 +25443,7 @@ end subroutine bcs_dns
           lgrid%prim(i_rho,i-1,j,k)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i+1,j,k)
 #ifdef FIX_TEMPERATURE_AT_X1L
 #ifdef USE_WB
-          lgrid%temp(i-1,j,k) = rp2*lgrid%eq_prim_x1(ieq_T,i,j,k)-lgrid%temp(i,j,k)
+          lgrid%temp(i-1,j,k) = bc_fixed_ghost(lgrid%eq_prim_x1(ieq_T,i,j,k),lgrid%temp(i,j,k))
 #endif
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i-1,j,k) = &
@@ -25281,7 +25464,7 @@ end subroutine bcs_dns
           lgrid%prim(i_rho,i+1,j,k)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i-1,j,k)
 #ifdef FIX_TEMPERATURE_AT_X1U
 #ifdef USE_WB
-          lgrid%temp(i+1,j,k) = rp2*lgrid%eq_prim_x1(ieq_T,i+1,j,k)-lgrid%temp(i,j,k)
+          lgrid%temp(i+1,j,k) = bc_fixed_ghost(lgrid%eq_prim_x1(ieq_T,i+1,j,k),lgrid%temp(i,j,k))
 #endif          
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i+1,j,k) = &
@@ -25402,7 +25585,7 @@ end subroutine bcs_dns
           lgrid%prim(i_rho,i,j-1,k)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i,j+1,k)
 #ifdef FIX_TEMPERATURE_AT_X2L
 #ifdef USE_WB
-          lgrid%temp(i,j-1,k) = rp2*lgrid%eq_prim_x2(ieq_T,i,j,k)-lgrid%temp(i,j,k)
+          lgrid%temp(i,j-1,k) = bc_fixed_ghost(lgrid%eq_prim_x2(ieq_T,i,j,k),lgrid%temp(i,j,k))
 #endif          
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i,j-1,k) = &
@@ -25423,7 +25606,7 @@ end subroutine bcs_dns
           lgrid%prim(i_rho,i,j+1,k)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i,j-1,k)
 #ifdef FIX_TEMPERATURE_AT_X2U
 #ifdef USE_WB
-          lgrid%temp(i,j+1,k) = rp2*lgrid%eq_prim_x2(ieq_T,i,j+1,k)-lgrid%temp(i,j,k)
+          lgrid%temp(i,j+1,k) = bc_fixed_ghost(lgrid%eq_prim_x2(ieq_T,i,j+1,k),lgrid%temp(i,j,k))
 #endif          
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i,j+1,k) = &
@@ -25542,7 +25725,7 @@ end subroutine bcs_dns
           lgrid%prim(i_rho,i,j,k-1)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i,j,k+1)
 #ifdef FIX_TEMPERATURE_AT_X3L
 #ifdef USE_WB
-          lgrid%temp(i,j,k-1) = rp2*lgrid%eq_prim_x3(ieq_T,i,j,k)-lgrid%temp(i,j,k)
+          lgrid%temp(i,j,k-1) = bc_fixed_ghost(lgrid%eq_prim_x3(ieq_T,i,j,k),lgrid%temp(i,j,k))
 #endif          
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i,j,k-1) = &
@@ -25563,7 +25746,7 @@ end subroutine bcs_dns
           lgrid%prim(i_rho,i,j,k+1)=rp2*lgrid%prim(i_rho,i,j,k)-lgrid%prim(i_rho,i,j,k-1)
 #ifdef FIX_TEMPERATURE_AT_X3U
 #ifdef USE_WB
-          lgrid%temp(i,j,k+1) = rp2*lgrid%eq_prim_x3(ieq_T,i,j,k+1)-lgrid%temp(i,j,k)
+          lgrid%temp(i,j,k+1) = bc_fixed_ghost(lgrid%eq_prim_x3(ieq_T,i,j,k+1),lgrid%temp(i,j,k))
 #endif          
 #ifdef BALANCE_THERMAL_DIFFUSION
           lgrid%eq_prim_cc(ieq_T,i,j,k+1) = &
@@ -25703,17 +25886,17 @@ end subroutine bcs_dns
       do k=lx3,ux3
        do j=lx2,ux2
 
-         lgrid%prim(i_rho,lx1-1,j,k) = rp2*lgrid%prim(i_rho,lx1,j,k)-lgrid%prim(i_rho,lx1+1,j,k)
+         lgrid%prim(i_rho,lx1-1,j,k) = bc_extrap_pos(lgrid%prim(i_rho,lx1,j,k),lgrid%prim(i_rho,lx1+1,j,k))
 
 #ifdef FIX_TEMPERATURE_AT_X1L
 #ifdef USE_WB
-         lgrid%temp(lx1-1,j,k) = rp2*lgrid%eq_prim_x1(ieq_T,lx1,j,k)-lgrid%temp(lx1,j,k)
+         lgrid%temp(lx1-1,j,k) = bc_fixed_ghost(lgrid%eq_prim_x1(ieq_T,lx1,j,k),lgrid%temp(lx1,j,k))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,lx1-1,j,k) = & 
          rp2*lgrid%eq_prim_x1(ieq_T,lx1,j,k)-lgrid%eq_prim_cc(ieq_T,lx1,j,k)
 #endif
 #else
-         lgrid%temp(lx1-1,j,k) = rp2*lgrid%Tl(1)-lgrid%temp(lx1,j,k)
+         lgrid%temp(lx1-1,j,k) = bc_fixed_ghost(lgrid%Tl(1),lgrid%temp(lx1,j,k))
 #endif
 #else
          lgrid%temp(lx1-1,j,k) = lgrid%temp(lx1,j,k)
@@ -25736,17 +25919,17 @@ end subroutine bcs_dns
       do k=lx3,ux3
        do j=lx2,ux2
 
-         lgrid%prim(i_rho,ux1+1,j,k) = rp2*lgrid%prim(i_rho,ux1,j,k)-lgrid%prim(i_rho,ux1-1,j,k)
+         lgrid%prim(i_rho,ux1+1,j,k) = bc_extrap_pos(lgrid%prim(i_rho,ux1,j,k),lgrid%prim(i_rho,ux1-1,j,k))
       
 #ifdef FIX_TEMPERATURE_AT_X1U
 #ifdef USE_WB
-         lgrid%temp(ux1+1,j,k) = rp2*lgrid%eq_prim_x1(ieq_T,ux1+1,j,k)-lgrid%temp(ux1,j,k)
+         lgrid%temp(ux1+1,j,k) = bc_fixed_ghost(lgrid%eq_prim_x1(ieq_T,ux1+1,j,k),lgrid%temp(ux1,j,k))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,ux1+1,j,k) = & 
          rp2*lgrid%eq_prim_x1(ieq_T,ux1+1,j,k)-lgrid%eq_prim_cc(ieq_T,ux1,j,k)
 #endif
 #else
-         lgrid%temp(ux1+1,j,k) = rp2*lgrid%Tu(1)-lgrid%temp(ux1,j,k)
+         lgrid%temp(ux1+1,j,k) = bc_fixed_ghost(lgrid%Tu(1),lgrid%temp(ux1,j,k))
 #endif
 #else
          lgrid%temp(ux1+1,j,k) = lgrid%temp(ux1,j,k)
@@ -25769,17 +25952,17 @@ end subroutine bcs_dns
       do k=lx3,ux3
        do i=lx1,ux1
 
-         lgrid%prim(i_rho,i,lx2-1,k) = rp2*lgrid%prim(i_rho,i,lx2,k)-lgrid%prim(i_rho,i,lx2+1,k)
+         lgrid%prim(i_rho,i,lx2-1,k) = bc_extrap_pos(lgrid%prim(i_rho,i,lx2,k),lgrid%prim(i_rho,i,lx2+1,k))
       
 #ifdef FIX_TEMPERATURE_AT_X2L
 #ifdef USE_WB
-         lgrid%temp(i,lx2-1,k) = rp2*lgrid%eq_prim_x2(ieq_T,i,lx2,k)-lgrid%temp(i,lx2,k)
+         lgrid%temp(i,lx2-1,k) = bc_fixed_ghost(lgrid%eq_prim_x2(ieq_T,i,lx2,k),lgrid%temp(i,lx2,k))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,i,lx2-1,k) = &
          rp2*lgrid%eq_prim_x2(ieq_T,i,lx2,k)-lgrid%eq_prim_cc(ieq_T,i,lx2,k)
 #endif
 #else
-         lgrid%temp(i,lx2-1,k) = rp2*lgrid%Tl(2)-lgrid%temp(i,lx2,k)
+         lgrid%temp(i,lx2-1,k) = bc_fixed_ghost(lgrid%Tl(2),lgrid%temp(i,lx2,k))
 #endif
 #else
          lgrid%temp(i,lx2-1,k) = lgrid%temp(i,lx2,k)
@@ -25802,17 +25985,17 @@ end subroutine bcs_dns
       do k=lx3,ux3
        do i=lx1,ux1
 
-         lgrid%prim(i_rho,i,ux2+1,k) = rp2*lgrid%prim(i_rho,i,ux2,k)-lgrid%prim(i_rho,i,ux2-1,k)
+         lgrid%prim(i_rho,i,ux2+1,k) = bc_extrap_pos(lgrid%prim(i_rho,i,ux2,k),lgrid%prim(i_rho,i,ux2-1,k))
       
 #ifdef FIX_TEMPERATURE_AT_X2U
 #ifdef USE_WB
-         lgrid%temp(i,ux2+1,k) = rp2*lgrid%eq_prim_x2(ieq_T,i,ux2+1,k)-lgrid%temp(i,ux2,k)
+         lgrid%temp(i,ux2+1,k) = bc_fixed_ghost(lgrid%eq_prim_x2(ieq_T,i,ux2+1,k),lgrid%temp(i,ux2,k))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,i,ux2+1,k) = &
          rp2*lgrid%eq_prim_x2(ieq_T,i,ux2+1,k)-lgrid%eq_prim_cc(ieq_T,i,ux2,k)
 #endif
 #else
-         lgrid%temp(i,ux2+1,k) = rp2*lgrid%Tu(2)-lgrid%temp(i,ux2,k)
+         lgrid%temp(i,ux2+1,k) = bc_fixed_ghost(lgrid%Tu(2),lgrid%temp(i,ux2,k))
 #endif
 #else
          lgrid%temp(i,ux2+1,k) = lgrid%temp(i,ux2,k)
@@ -25837,17 +26020,17 @@ end subroutine bcs_dns
       do j=lx2,ux2
        do i=lx1,ux1
 
-         lgrid%prim(i_rho,i,j,lx3-1) = rp2*lgrid%prim(i_rho,i,j,lx3)-lgrid%prim(i_rho,i,j,lx3+1)
+         lgrid%prim(i_rho,i,j,lx3-1) = bc_extrap_pos(lgrid%prim(i_rho,i,j,lx3),lgrid%prim(i_rho,i,j,lx3+1))
       
 #ifdef FIX_TEMPERATURE_AT_X3L
 #ifdef USE_WB
-         lgrid%temp(i,j,lx3-1) = rp2*lgrid%eq_prim_x3(ieq_T,i,j,lx3)-lgrid%temp(i,j,lx3)
+         lgrid%temp(i,j,lx3-1) = bc_fixed_ghost(lgrid%eq_prim_x3(ieq_T,i,j,lx3),lgrid%temp(i,j,lx3))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,i,j,lx3-1) = &
          rp2*lgrid%eq_prim_x3(ieq_T,i,j,lx3)-lgrid%eq_prim_cc(ieq_T,i,j,lx3)
 #endif
 #else
-         lgrid%temp(i,j,lx3-1) = rp2*lgrid%Tl(3)-lgrid%temp(i,j,lx3)
+         lgrid%temp(i,j,lx3-1) = bc_fixed_ghost(lgrid%Tl(3),lgrid%temp(i,j,lx3))
 #endif
 #else
          lgrid%temp(i,j,lx3-1) = lgrid%temp(i,j,lx3)
@@ -25870,17 +26053,17 @@ end subroutine bcs_dns
       do j=lx2,ux2
        do i=lx1,ux1
 
-         lgrid%prim(i_rho,i,j,ux3+1) = rp2*lgrid%prim(i_rho,i,j,ux3)-lgrid%prim(i_rho,i,j,ux3-1)
+         lgrid%prim(i_rho,i,j,ux3+1) = bc_extrap_pos(lgrid%prim(i_rho,i,j,ux3),lgrid%prim(i_rho,i,j,ux3-1))
       
 #ifdef FIX_TEMPERATURE_AT_X3U
 #ifdef USE_WB
-         lgrid%temp(i,j,ux3+1) = rp2*lgrid%eq_prim_x3(ieq_T,i,j,ux3+1)-lgrid%temp(i,j,ux3)
+         lgrid%temp(i,j,ux3+1) = bc_fixed_ghost(lgrid%eq_prim_x3(ieq_T,i,j,ux3+1),lgrid%temp(i,j,ux3))
 #ifdef BALANCE_THERMAL_DIFFUSION
          lgrid%eq_prim_cc(ieq_T,i,j,ux3+1) = &
          rp2*lgrid%eq_prim_x3(ieq_T,i,j,ux3+1)-lgrid%eq_prim_cc(ieq_T,i,j,ux3)
 #endif
 #else
-         lgrid%temp(i,j,ux3+1) = rp2*lgrid%Tu(3)-lgrid%temp(i,j,ux3)
+         lgrid%temp(i,j,ux3+1) = bc_fixed_ghost(lgrid%Tu(3),lgrid%temp(i,j,ux3))
 #endif
 #else
          lgrid%temp(i,j,ux3+1) = lgrid%temp(i,j,ux3)
@@ -27274,7 +27457,7 @@ end subroutine bcs_dns
 
   real(kind=rp) :: gm,gmm1,igmm1,inv_mu,inv_abar,mu
   real(kind=rp) :: Res0,Res_prad,dRes_dT,T2,T3,T4,dp_drho,dp_deps,sound2,sound
-  integer :: iter
+  integer :: iter,nit
   real(kind=rp) :: p,snu,res_snu1,res_snu2,res_snu3,idt,Xsum,iXsum
 
   eint = rp0
@@ -27468,7 +27651,14 @@ end subroutine bcs_dns
       end do 
       L2_def = sqrt(L2_def/real(nspecies,kind=rp))
 
+      nit = 0
       do while(L2_def > nn_nltol)
+       nit = nit + 1
+       if(nit > nn_max_iter) then
+        write(*,'(" NN: Newton not converged, iter=",I0," cell=",3I6," L2=",ES10.3)') &
+        nn_max_iter,i,j,k,L2_def
+        exit
+       end if
 
        call nuclear_network_bicgstab(res,jac,dY)
   
@@ -27545,7 +27735,14 @@ end subroutine bcs_dns
       end do
       L2_def = sqrt(L2_def/real(nspecies,kind=rp))
 
+      nit = 0
       do while(L2_def > nn_nltol)
+       nit = nit + 1
+       if(nit > nn_max_iter) then
+        write(*,'(" NN: Newton not converged, iter=",I0," cell=",3I6," L2=",ES10.3)') &
+        nn_max_iter,i,j,k,L2_def
+        exit
+       end if
  
        call nuclear_network_bicgstab(res,jac,dY)
  
@@ -27642,7 +27839,14 @@ end subroutine bcs_dns
       end do 
       L2_def = sqrt(L2_def/real(nspecies,kind=rp))
 
+      nit = 0
       do while(L2_def > nn_nltol)
+       nit = nit + 1
+       if(nit > nn_max_iter) then
+        write(*,'(" NN: Newton not converged, iter=",I0," cell=",3I6," L2=",ES10.3)') &
+        nn_max_iter,i,j,k,L2_def
+        exit
+       end if
 
        call nuclear_network_bicgstab(res,jac,dY)
   
@@ -27814,7 +28018,7 @@ end subroutine bcs_dns
    real(kind=rp), dimension(1:nspecies), intent(inout) :: dY
 
    real(kind=rp), dimension(1:nspecies) :: r,r0hat,p,v,s,t
-   integer :: iv1, iv2, iv
+   integer :: iv1, iv2, iv, it
    real(kind=rp) :: tmp,L2_lin,rhoi,rhoim1,wi,alpha,beta,num,den
 
    do iv1=1,nspecies
@@ -27832,8 +28036,18 @@ end subroutine bcs_dns
     rhoi = rhoi + tmp*tmp
    end do
 
+   ! zero right-hand side: dY = 0 is the exact solution
+   if(rhoi <= rp0) return
+
    L2_lin = rp1
+   it = 0
    do while(L2_lin > nn_ltol)
+
+     it = it + 1
+     if(it > nn_max_lin_iter) then
+      write(*,'(" NN: BiCGSTAB not converged after ",I0," iterations, L2=",ES10.3)') nn_max_lin_iter,L2_lin
+      exit
+     end if
 
      do iv1=1,nspecies
       tmp = rp0
@@ -27848,11 +28062,27 @@ end subroutine bcs_dns
       den = den + r0hat(iv)*v(iv)
      end do
 
+     ! breakdown (r0hat orthogonal to A p): keep the current iterate
+     if(abs(den) <= tiny(rp1)) exit
+
      alpha = rhoi/den
 
      do iv=1,nspecies
       s(iv) = r(iv) - alpha*v(iv)
      end do
+
+     ! converged after the half step (s = 0 makes the stabilization step 0/0)
+     L2_lin = rp0
+     do iv=1,nspecies
+      L2_lin = L2_lin + s(iv)*s(iv)
+     end do
+     L2_lin = sqrt(L2_lin/real(nspecies,kind=rp))
+     if(L2_lin <= nn_ltol) then
+      do iv=1,nspecies
+       dY(iv) = dY(iv) + alpha*p(iv)
+      end do
+      exit
+     end if
 
      do iv1=1,nspecies
       tmp = rp0
@@ -27871,6 +28101,13 @@ end subroutine bcs_dns
       den = den + tmp*tmp
      end do
 
+     if(abs(den) <= tiny(rp1)) then
+      do iv=1,nspecies
+       dY(iv) = dY(iv) + alpha*p(iv)
+      end do
+      exit
+     end if
+
      wi = num/den
      num = rp0
 
@@ -27880,6 +28117,15 @@ end subroutine bcs_dns
       num = num + r0hat(iv)*r(iv)
      end do
 
+     L2_lin = rp0
+     do iv=1,nspecies
+      L2_lin = L2_lin + r(iv)*r(iv)
+     end do
+     L2_lin = sqrt(L2_lin/real(nspecies,kind=rp))
+
+     ! breakdown of the recurrence: stop with the current (converged or best) iterate
+     if((abs(num) <= tiny(rp1)) .or. (abs(wi) <= tiny(rp1))) exit
+
      rhoim1 = rhoi
      rhoi = num
      beta = (rhoi/rhoim1)*(alpha/wi)
@@ -27887,12 +28133,6 @@ end subroutine bcs_dns
      do iv=1,nspecies
       p(iv) = r(iv) + beta*(p(iv)-wi*v(iv))
      end do
-
-     L2_lin = rp0
-     do iv=1,nspecies
-      L2_lin = L2_lin + r(iv)*r(iv)
-     end do
-     L2_lin = sqrt(L2_lin/real(nspecies,kind=rp))
 
    end do
 
@@ -28048,7 +28288,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(helm_rho(1)))/helm_drho) + 1
+ ih = max(1,min(ih,helm_nrho-1))
  jh = int((log10(T)-log10(helm_T(1)))/helm_dT) + 1
+ jh = max(1,min(jh,helm_nT-1))
 
  tmp = helm_rho(ih)
  drho = helm_rho(ih+1)-tmp
@@ -28347,7 +28589,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(helm_rho(1)))/helm_drho) + 1
+ ih = max(1,min(ih,helm_nrho-1))
  jh = int((log10(T)-log10(helm_T(1)))/helm_dT) + 1
+ jh = max(1,min(jh,helm_nT-1))
 
  tmp = helm_rho(ih)
  drho = helm_rho(ih+1)-tmp
@@ -28604,7 +28848,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(helm_rho(1)))/helm_drho) + 1
+ ih = max(1,min(ih,helm_nrho-1))
  jh = int((log10(T)-log10(helm_T(1)))/helm_dT) + 1
+ jh = max(1,min(jh,helm_nT-1))
 
  tmp = helm_rho(ih)
  drho = helm_rho(ih+1)-tmp
@@ -29147,7 +29393,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(helm_rho(1)))/helm_drho) + 1
+ ih = max(1,min(ih,helm_nrho-1))
  jh = int((log10(T)-log10(helm_T(1)))/helm_dT) + 1
+ jh = max(1,min(jh,helm_nT-1))
 
  tmp = helm_rho(ih)
  drho = helm_rho(ih+1)-tmp
@@ -29480,7 +29728,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(helm_rho(1)))/helm_drho) + 1
+ ih = max(1,min(ih,helm_nrho-1))
  jh = int((log10(T)-log10(helm_T(1)))/helm_dT) + 1
+ jh = max(1,min(jh,helm_nT-1))
 
  tmp = helm_rho(ih)
  drho = helm_rho(ih+1)-tmp
@@ -29974,7 +30224,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(helm_rho(1)))/helm_drho) + 1
+ ih = max(1,min(ih,helm_nrho-1))
  jh = int((log10(T)-log10(helm_T(1)))/helm_dT) + 1
+ jh = max(1,min(jh,helm_nT-1))
 
  tmp = helm_rho(ih)
  drho = helm_rho(ih+1)-tmp
@@ -30349,7 +30601,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(pig_rho(1)))/pig_drho) + 1
+ ih = max(1,min(ih,pig_nrho-1))
  jh = int((log10(T)-log10(pig_T(1)))/pig_dT) + 1
+ jh = max(1,min(jh,pig_nT-1))
 
  tmp = pig_rho(ih)
  drho = pig_rho(ih+1)-tmp
@@ -30792,7 +31046,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(pig_rho(1)))/pig_drho) + 1
+ ih = max(1,min(ih,pig_nrho-1))
  jh = int((log10(T)-log10(pig_T(1)))/pig_dT) + 1
+ jh = max(1,min(jh,pig_nT-1))
 
  tmp = pig_rho(ih)
  drho = pig_rho(ih+1)-tmp
@@ -30985,7 +31241,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(pig_rho(1)))/pig_drho) + 1
+ ih = max(1,min(ih,pig_nrho-1))
  jh = int((log10(T)-log10(pig_T(1)))/pig_dT) + 1
+ jh = max(1,min(jh,pig_nT-1))
 
  tmp = pig_rho(ih)
  drho = pig_rho(ih+1)-tmp
@@ -31246,7 +31504,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(pig_rho(1)))/pig_drho) + 1
+ ih = max(1,min(ih,pig_nrho-1))
  jh = int((log10(T)-log10(pig_T(1)))/pig_dT) + 1
+ jh = max(1,min(jh,pig_nT-1))
 
  tmp = pig_rho(ih)
  drho = pig_rho(ih+1)-tmp
@@ -31788,7 +32048,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(pig_rho(1)))/pig_drho) + 1
+ ih = max(1,min(ih,pig_nrho-1))
  jh = int((log10(T)-log10(pig_T(1)))/pig_dT) + 1
+ jh = max(1,min(jh,pig_nT-1))
 
  tmp = pig_rho(ih)
  drho = pig_rho(ih+1)-tmp
@@ -31819,6 +32081,7 @@ end subroutine bcs_dns
  if(Xss>pig_Xhi) Xss = pig_Xhi
 
  xh = int((Xss-pig_X(1))/pig_dX) + 1
+ xh = max(1,min(xh,pig_nX))
 
  if(xh==pig_nX) then
   xh1 = xh
@@ -31827,7 +32090,7 @@ end subroutine bcs_dns
  else
   xh1 = xh
   xh2 = xh+1
-  omega = (Xs-pig_X(xh1))/(pig_X(xh2)-pig_X(xh1))
+  omega = (Xss-pig_X(xh1))/(pig_X(xh2)-pig_X(xh1))
  endif
 
  omomega = rp1-omega
@@ -32448,7 +32711,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(pig_rho(1)))/pig_drho) + 1
+ ih = max(1,min(ih,pig_nrho-1))
  jh = int((log10(T)-log10(pig_T(1)))/pig_dT) + 1
+ jh = max(1,min(jh,pig_nT-1))
 
  tmp = pig_rho(ih)
  drho = pig_rho(ih+1)-tmp
@@ -32473,6 +32738,7 @@ end subroutine bcs_dns
  if(Xss>pig_Xhi) Xss = pig_Xhi
 
  xh = int((Xss-pig_X(1))/pig_dX) + 1
+ xh = max(1,min(xh,pig_nX))
 
  if(xh==pig_nX) then
   xh1 = xh
@@ -32481,7 +32747,7 @@ end subroutine bcs_dns
  else
   xh1 = xh
   xh2 = xh+1
-  omega = (Xs-pig_X(xh1))/(pig_X(xh2)-pig_X(xh1))
+  omega = (Xss-pig_X(xh1))/(pig_X(xh2)-pig_X(xh1))
  endif
 
  omomega = rp1-omega
@@ -32818,7 +33084,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(pig_rho(1)))/pig_drho) + 1
+ ih = max(1,min(ih,pig_nrho-1))
  jh = int((log10(T)-log10(pig_T(1)))/pig_dT) + 1
+ jh = max(1,min(jh,pig_nT-1))
 
  tmp = pig_rho(ih)
  drho = pig_rho(ih+1)-tmp
@@ -32849,6 +33117,7 @@ end subroutine bcs_dns
  if(Xss>pig_Xhi) Xss = pig_Xhi
 
  xh = int((Xss-pig_X(1))/pig_dX) + 1
+ xh = max(1,min(xh,pig_nX))
 
  if(xh==pig_nX) then
   xh1 = xh
@@ -32857,7 +33126,7 @@ end subroutine bcs_dns
  else
   xh1 = xh
   xh2 = xh+1
-  omega = (Xs-pig_X(xh1))/(pig_X(xh2)-pig_X(xh1))
+  omega = (Xss-pig_X(xh1))/(pig_X(xh2)-pig_X(xh1))
  endif
 
  omomega = rp1-omega
@@ -33256,7 +33525,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(pig_rho(1)))/pig_drho) + 1
+ ih = max(1,min(ih,pig_nrho-1))
  jh = int((log10(T)-log10(pig_T(1)))/pig_dT) + 1
+ jh = max(1,min(jh,pig_nT-1))
 
  tmp = pig_rho(ih)
  drho = pig_rho(ih+1)-tmp
@@ -33287,6 +33558,7 @@ end subroutine bcs_dns
  if(Xss>pig_Xhi) Xss = pig_Xhi
 
  xh = int((Xss-pig_X(1))/pig_dX) + 1
+ xh = max(1,min(xh,pig_nX))
 
  if(xh==pig_nX) then
   xh1 = xh
@@ -33295,7 +33567,7 @@ end subroutine bcs_dns
  else
   xh1 = xh
   xh2 = xh+1
-  omega = (Xs-pig_X(xh1))/(pig_X(xh2)-pig_X(xh1))
+  omega = (Xss-pig_X(xh1))/(pig_X(xh2)-pig_X(xh1))
  endif
 
  omomega = rp1-omega
@@ -33843,7 +34115,9 @@ end subroutine bcs_dns
  rhos = rho*Ye
 
  ih = int((log10(rhos)-log10(pig_rho(1)))/pig_drho) + 1
+ ih = max(1,min(ih,pig_nrho-1))
  jh = int((log10(T)-log10(pig_T(1)))/pig_dT) + 1
+ jh = max(1,min(jh,pig_nT-1))
 
  tmp = pig_rho(ih)
  drho = pig_rho(ih+1)-tmp
@@ -33870,6 +34144,7 @@ end subroutine bcs_dns
  if(Xss>pig_Xhi) Xss = pig_Xhi
 
  xh = int((Xss-pig_X(1))/pig_dX) + 1
+ xh = max(1,min(xh,pig_nX))
 
  if(xh==pig_nX) then
   xh1 = xh
@@ -33878,7 +34153,7 @@ end subroutine bcs_dns
  else
   xh1 = xh
   xh2 = xh+1
-  omega = (Xs-pig_X(xh1))/(pig_X(xh2)-pig_X(xh1))
+  omega = (Xss-pig_X(xh1))/(pig_X(xh2)-pig_X(xh1))
  endif
 
  omomega = rp1-omega
@@ -34216,14 +34491,44 @@ end subroutine bcs_dns
  ! MPI WALL CLOCK TIME
  !>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
  
+ !>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+ ! GHOST-CELL HELPERS FOR DIFFUSION BOUNDARIES
+ !>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
+ ! ghost value that puts the face (wall) value at fwall: linear (2*fwall - fin) as before,
+ ! falling back to log-linear (fwall**2/fin, always > 0) when the linear value would become
+ ! small or negative (e.g. a hot cell next to a cold fixed-temperature wall, where a
+ ! negative ghost temperature would give a negative conductivity K ~ T^3)
+ pure function bc_fixed_ghost(fwall,fin) result(fg)
+   real(kind=rp), intent(in) :: fwall,fin
+   real(kind=rp) :: fg
+   fg = rp2*fwall-fin
+   if((fg < 0.1_rp*fwall) .and. (fin > rp0)) fg = fwall*fwall/fin
+ end function bc_fixed_ghost
+
+ ! second-order extrapolation from the first two interior values f1 (next to the boundary)
+ ! and f2: linear as before, log-linear (f1**2/f2) if the linear value would drop below
+ ! 10% of f1 (steep, e.g. density in a strongly stratified atmosphere)
+ pure function bc_extrap_pos(f1,f2) result(fg)
+   real(kind=rp), intent(in) :: f1,f2
+   real(kind=rp) :: fg
+   fg = rp2*f1-f2
+   if((fg < 0.1_rp*f1) .and. (f2 > rp0)) fg = f1*f1/f2
+ end function bc_extrap_pos
+
  function get_wtime(mgrid) result(wct)
    type(mpigrid),intent(inout) :: mgrid
-   real(kind=rp) :: wct, tmp(1)
+   real(kind=rp) :: wct
+   real(kind=8) :: tmp(1)
+   real(kind=8), save :: t_ref = -1.0d0
    integer :: ierr
 
-   tmp(1) = real(mpi_wtime(),kind=rp)
-   call mpi_bcast(tmp,1,MPI_RP,master_rank,mgrid%comm_cart,ierr)
-   wct = tmp(1)
+   ! keep the absolute clock in double precision and return the time elapsed since the
+   ! first call, so that single-precision builds do not lose resolution (MPI_Wtime ~ 1e9 s)
+   tmp(1) = mpi_wtime()
+   call mpi_bcast(tmp,1,MPI_REAL8,master_rank,mgrid%comm_cart,ierr)
+   if(t_ref < 0.0d0) t_ref = tmp(1)
+   wct = real(tmp(1)-t_ref,kind=rp)
 
  end function get_wtime
 

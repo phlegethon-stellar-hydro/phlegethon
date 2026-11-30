@@ -44,7 +44,7 @@ jina_reaclib_file = 'jina_reaclib_2026-06-09'
 
 #----------------------------------------------------------#
 
-Nav_mev_to_erg = 1.6021766e-6*6.02214076e23
+Nav_mev_to_erg = 1.602176634e-6*6.02214076e23 #same value as CONST_NAV_MEV_TO_ERG in source.F90
 
 #extract the mass and atomic number for a large list of isotopes
 As = {}
@@ -236,9 +236,10 @@ if(use_weak_rates):
           #type of reaction (forward/reverse)
           rtype = float(linestr[4])
           
-          # Determine effective direction of LMP entry
-          # If rtype == -1, it describes p -> r
-          # If rtype != -1, it describes r -> p
+          # Every LMP entry describes the decay r -> p through two channels:
+          # rtype == -1: column 1 = electron capture, column 2 = beta+ decay
+          # rtype == +1: column 1 = beta- decay, column 2 = positron capture
+          # column 3 is the total (anti)neutrino energy loss rate of both channels
 
           #initialize indices
           iT = 0
@@ -272,8 +273,11 @@ if(use_weak_rates):
             f1 = interp2d((T_array,rhoye_array),lam[:,:,0])
             f2 = interp2d((T_array,rhoye_array),lam[:,:,1])
            
-            l1 = f1((T9,np.log10(0.5*rho)))
-            l2 = f2((T9,np.log10(0.5*rho)))
+            #clamp to the table range (RegularGridInterpolator raises an error outside it); Ye=0.5 is assumed for the selection
+            T9_c = min(max(T9,T_array[0]),T_array[-1])
+            lrhoye_c = min(max(np.log10(0.5*rho),rhoye_array[0]),rhoye_array[-1])
+            l1 = f1((T9_c,lrhoye_c))
+            l2 = f2((T9_c,lrhoye_c))
 
             #if reaction timescale is shorter than timescale of interest and if reactant and product are in the list of selected isotopes, don't skip
             if(skip):
@@ -346,202 +350,131 @@ if(use_weak_rates):
      
                  net.reactions.append(Reac2)
 
-#load Jina reaclib data
+#load Jina reaclib data (REACLIB 2 format: chapter lines, then sets of three lines:
+#set header, 4 coefficients, 3 coefficients). The file is parsed record by record,
+#using the fixed column positions within each line rather than the line lengths.
 with open("%s/%s"%(path_to_data,jina_reaclib_file)) as file_in:
+    raw_lines = [l.rstrip('\n').rstrip('\r') for l in file_in]
 
-    reac_type = 1
-    lines = []
-    
-    for line in file_in:
+def reaclib_coeffs(line,n):
+    line = line.ljust(13*n)
+    return [float(line[13*i:13*(i+1)]) for i in range(n)]
 
-        linestr = line.rstrip()
-        len_linestr = len(linestr)
+#nuclide columns: field 0 is [:10] (5 leading blanks + 5 chars), field k>0 is [5+5k:10+5k]
+def reaclib_nuc(line,k):
+    if(k==0):
+        return line[:10].strip()
+    return line[5+5*k:10+5*k].strip()
 
-        if(len_linestr==1 or len_linestr==2):
-         reac_type = int(linestr) #get reaction type
-          
-        if(len_linestr==64):
+#number of reactants/products for each chapter
+chapter_shape = {1:(1,1),2:(1,2),3:(1,3),4:(2,1),5:(2,2),6:(2,3),7:(2,4),8:(3,1),9:(3,2),10:(4,2),11:(1,4)}
 
-            R = []
-            P = []
-            multR = []
-            multP = []
-            dN = []
+reac_type = 1
+il = 0
+nlines = len(raw_lines)
+while il < nlines:
 
-            reac_lbl  = linestr[40:52].strip() #reaction label
+    linestr = raw_lines[il].rstrip()
 
-            Q = float(linestr[52:64]) # Q-value
+    #skip empty lines
+    if(linestr.strip()==''):
+        il += 1
+        continue
 
-            flag_reac = []
-            for i,sp in enumerate(sps):
-             flag_reac.append(False)
+    #chapter line
+    if(len(linestr.strip())<=2 and linestr.strip().isdigit()):
+        reac_type = int(linestr.strip())
+        il += 1
+        continue
 
-            if(reac_type==1): #a-->b
-             R.append(linestr[:10])
-             P.append(linestr[10:15])
-            if(reac_type==2): #a-->b+c
-             R.append(linestr[:10])
-             P.append(linestr[10:15])
-             P.append(linestr[15:20])
-            if(reac_type==3): #a-->b+c+d
-             R.append(linestr[:10])
-             P.append(linestr[10:15])
-             P.append(linestr[15:20])
-             P.append(linestr[20:25])
-            if(reac_type==4): #a+b-->c
-             R.append(linestr[:10])
-             R.append(linestr[10:15])
-             P.append(linestr[15:20])
-            if(reac_type==5): #a+b-->c+d
-             R.append(linestr[:10])
-             R.append(linestr[10:15])
-             P.append(linestr[15:20])
-             P.append(linestr[20:25]) 
-            if(reac_type==6): #a+b-->c+d+e
-             R.append(linestr[:10])
-             R.append(linestr[10:15])
-             P.append(linestr[15:20])
-             P.append(linestr[20:25])
-             P.append(linestr[25:30])
-            if(reac_type==7): #a+b-->c+d+e+f
-             R.append(linestr[:10])
-             R.append(linestr[10:15])
-             P.append(linestr[15:20])
-             P.append(linestr[20:25])
-             P.append(linestr[25:30])
-             P.append(linestr[30:35])
-            if(reac_type==8): #a+b+c-->d
-             R.append(linestr[:10])
-             R.append(linestr[10:15])
-             R.append(linestr[15:20])
-             P.append(linestr[20:25])
-            if(reac_type==9): #a+b+c-->d+e
-             R.append(linestr[:10])
-             R.append(linestr[10:15])
-             R.append(linestr[15:20])
-             P.append(linestr[20:25])
-             P.append(linestr[25:30])
-            if(reac_type==10): #a+b+c+d-->e+f
-             R.append(linestr[:10])
-             R.append(linestr[10:15])
-             R.append(linestr[15:20])
-             R.append(linestr[20:25])
-             P.append(linestr[25:30])
-             P.append(linestr[30:35])
-            if(reac_type==11): #a-->b+c+d+e
-             R.append(linestr[:10])
-             P.append(linestr[10:15])
-             P.append(linestr[15:20])
-             P.append(linestr[20:25])
-             P.append(linestr[25:30])
- 
-            #list of reactants and products
-            for i,rct in enumerate(R):
-                R[i] = rct.strip()
-            for i,prd in enumerate(P):
-                P[i] = prd.strip()
-           
-            #do we need to consider this reaction? Check if all products and reactants 
-            #belong to array of provided isotopes, sps. Also, ignore Jina cases nr. 6, 7, 9, 10, and 11
-            if(reac_type==1 or reac_type==2 or reac_type==3 or reac_type==4 or reac_type==5 or reac_type==8):
-            
-             cnt = 1.0
-             for i,rct in enumerate(R):
-              if(rct in sps):
-                  cnt *= 1
-              else:
-                  cnt *= 0
+    #set of three lines
+    if(il+2 >= nlines):
+        break
+    hdr = raw_lines[il].ljust(64)
+    c1 = reaclib_coeffs(raw_lines[il+1],4)
+    c2 = reaclib_coeffs(raw_lines[il+2],3)
+    il += 3
 
-             for i,prd in enumerate(P):
-              if(prd in sps):
-                  cnt *= 1
-              else:
-                  cnt *= 0
-             
-            else:
+    coeff = np.array(c1+c2)
 
-              cnt = 0.0
+    reac_lbl  = hdr[43:52].strip() #reaction label + resonance and reverse flags
+    Q = float(hdr[52:64]) # Q-value
 
-        #get rate coefficients  
-        if(len_linestr==52):
-            coeff[0] = float(linestr[:13])
-            coeff[1] = float(linestr[13:26])
-            coeff[2] = float(linestr[26:39])
-            coeff[3] = float(linestr[39:52])
+    nR,nP = chapter_shape.get(reac_type,(0,0))
+    R = [reaclib_nuc(hdr,k) for k in range(nR)]
+    P = [reaclib_nuc(hdr,k) for k in range(nR,nR+nP)]
+    multR = []
+    multP = []
 
-        if(len_linestr==39):
-            coeff[4] = float(linestr[:13])
-            coeff[5] = float(linestr[13:26])
-            coeff[6] = float(linestr[26:39])
-            
-            #if reaction needs to be taken into account
-            if(cnt==1.0):
+    #do we need to consider this reaction? Check if all products and reactants
+    #belong to array of provided isotopes, sps. Also, ignore Jina cases nr. 6, 7, 9, 10, and 11
+    if(reac_type not in (1,2,3,4,5,8)):
+        continue
+    if(not all([(x in sps) for x in R+P])):
+        continue
 
-             #get descruction/production multiplicity of each isotope in sps for the current reaction
-             for sp in sps:
-               multR.append((R.count(sp)))
-               multP.append((P.count(sp)))
+    #get descruction/production multiplicity of each isotope in sps for the current reaction
+    for sp in sps:
+        multR.append((R.count(sp)))
+        multP.append((P.count(sp)))
 
-             #if reaction satisfies the provided time scale criterion
+    #if reaction satisfies the provided time scale criterion
+    tau_rec = jina_tau(coeff,reac_type,T9,rho,reac_lbl)
 
-             tau_rec = jina_tau(coeff,reac_type,T9,rho,reac_lbl)
+    if(tau_rec<tau):
 
-             if(tau_rec<tau):
+        #create Jina reaction object
+        Reac = Reaction()
 
-               #create Jina reaction object
-               Reac = Reaction()
-                                     
-               #store reaction attributes
-               Reac.R = R
-               Reac.P = P
-               Reac.multR = multR
-               Reac.multP = multP
-               Reac.Q = Q
-               Reac.reac_type = reac_type
-               Reac.coeff[:] = np.array(coeff)
-               Reac.reac_lbl = reac_lbl[:2]
-               Reac.tau_rec = tau_rec 
+        #store reaction attributes
+        Reac.R = R
+        Reac.P = P
+        Reac.multR = multR
+        Reac.multP = multP
+        Reac.Q = Q
+        Reac.reac_type = reac_type
+        Reac.coeff[:] = np.array(coeff)
+        Reac.reac_lbl = reac_lbl[:2]
+        Reac.tau_rec = tau_rec
 
-               #if reaction is reversed, flag it
-               if(reac_lbl[-1]=='v'):
-                   Reac.reverse = True
-               #if reaction is electron capture, flag it
-               if(reac_lbl[:2]=='ec'):
-                   Reac.ec = True
-                   at_least_one_ec = True
-                   if(reac_type==4):
-                    if(Reac.P[0]=='d'):
-                      Reac.is_pep = True
+        #if reaction is reversed, flag it
+        if(reac_lbl[-1:]=='v'):
+            Reac.reverse = True
+        #if reaction is electron capture, flag it
+        if(reac_lbl[:2]=='ec'):
+            Reac.ec = True
+            at_least_one_ec = True
+            if(reac_type==4):
+             if(Reac.P[0]=='d'):
+               Reac.is_pep = True
 
-               #if triple alpha
-               if(np.max(np.abs(Reac.multR))==3):
-                 if(Reac.R[0]=='he4'):
-                   Reac.is_triple_alpha = True
+        #if triple alpha
+        if(np.max(np.abs(Reac.multR))==3):
+          if(Reac.R[0]=='he4'):
+            Reac.is_triple_alpha = True
 
-               #add reaction to network
+        #add reaction to network
+        skip=False
 
-               #check if reaction is already present from tabulated weak rates
-               skip=False
-               if(Reac.reac_type==1):
-                for ir_copy,Reac_copy in enumerate(net.reactions):
-                 if(Reac_copy.reac_type==1):
-                  if(Reac_copy.P[0]==P[0]):
-                   if(Reac_copy.R[0]==R[0]):
-                    flag = ir_copy
-                    skip = True
-           
-               #check if reaction was already excluded from tabulated weak rates
-               if(Reac.reac_type==1):
-                for iw in range(len(R_exclude)):
-                  if(P_exclude[iw]==P[0]):
-                   if(R_exclude[iw]==R[0]):
-                     skip = True                         
-              
-               if(Reac.reac_type==8 and not Reac.is_triple_alpha): 
-                skip=True
+        #check if reaction is already present from tabulated weak rates
+        #(only the LMP reactions are checked, so that several Jina sets of the same
+        #a-->b reaction are all kept and summed up later)
+        if(Reac.reac_type==1):
+         for Reac_copy in net.reactions:
+          if(Reac_copy.is_weak and Reac_copy.R[0]==R[0] and Reac_copy.P[0]==P[0]):
+            skip = True
 
-               if(skip==False):
-                net.reactions.append(Reac)
+        #check if reaction was already excluded from tabulated weak rates
+        if(Reac.reac_type==1):
+         for iw in range(len(R_exclude)):
+           if(P_exclude[iw]==P[0] and R_exclude[iw]==R[0]):
+              skip = True
+
+        if(Reac.reac_type==8 and not Reac.is_triple_alpha):
+         skip=True
+
+        if(skip==False):
+         net.reactions.append(Reac)
 
 #count number of reactions (including doubles)
 nreac = len(net.reactions)
@@ -962,29 +895,40 @@ if(use_weak_rates):
  f.write('  real(kind=rp) :: lam_neu,E_neu_avg \n')
  f.write('  integer :: i,idx_logrhoye,idx_T9\n ')
  f.write('\n')
- f.write('  logrhoye = log10(rhoye) \n')
+ f.write('  logrhoye = log10(max(rhoye,tiny(rp1))) \n')
+ f.write('\n')
+ f.write('  !outside the table, the rates are taken at the table edge \n')
+ f.write('  idx_T9 = 1 \n')
  f.write('  u = rp0 \n')
+ f.write('  if(T9>=weak_T9(13)) then \n')
+ f.write('   idx_T9 = 12 \n')
+ f.write('   u = rp1 \n')
+ f.write('  else if(T9>weak_T9(1)) then \n')
+ f.write('   do i=1,12 \n')
+ f.write('    if((T9>=weak_T9(i)) .and. (T9<weak_T9(i+1))) then \n')
+ f.write('     idx_T9 = i \n')
+ f.write('     tmp = weak_T9(i) \n')
+ f.write('     u = (T9-tmp)/(weak_T9(i+1)-tmp) \n')
+ f.write('     exit \n')
+ f.write('    end if \n')
+ f.write('   end do \n')
+ f.write('  end if \n')
+ f.write('\n')
+ f.write('  idx_logrhoye = 1 \n')
  f.write('  v = rp0 \n')
- f.write('  idx_T9 = 0 \n')
- f.write('  idx_logrhoye = 0 \n')
- f.write('\n')
- f.write('  do i=1,12 \n')
- f.write('   if((T9>=weak_T9(i)) .and. (T9<weak_T9(i+1))) then \n')
- f.write('    idx_T9 = i \n')
- f.write('    tmp = weak_T9(i) \n')
- f.write('    u = (T9-tmp)/(weak_T9(i+1)-tmp) \n')
- f.write('    exit \n')
- f.write('   end if \n')
- f.write('  end do \n')
- f.write('\n')
- f.write('  do i=1,10 \n')
- f.write('   if((logrhoye>=weak_logrhoye(i)) .and. (logrhoye<weak_logrhoye(i+1))) then \n')
- f.write('    idx_logrhoye = i \n')
- f.write('    tmp = weak_logrhoye(i) \n')
- f.write('    v = (logrhoye-tmp)/(weak_logrhoye(i+1)-tmp) \n')
- f.write('    exit \n')
- f.write('   end if \n')
- f.write('  end do \n')
+ f.write('  if(logrhoye>=weak_logrhoye(11)) then \n')
+ f.write('   idx_logrhoye = 10 \n')
+ f.write('   v = rp1 \n')
+ f.write('  else if(logrhoye>weak_logrhoye(1)) then \n')
+ f.write('   do i=1,10 \n')
+ f.write('    if((logrhoye>=weak_logrhoye(i)) .and. (logrhoye<weak_logrhoye(i+1))) then \n')
+ f.write('     idx_logrhoye = i \n')
+ f.write('     tmp = weak_logrhoye(i) \n')
+ f.write('     v = (logrhoye-tmp)/(weak_logrhoye(i+1)-tmp) \n')
+ f.write('     exit \n')
+ f.write('    end if \n')
+ f.write('   end do \n')
+ f.write('  end if \n')
  f.write('\n')
  f.write('  omu=rp1-u \n')
  f.write('  omv=rp1-v \n')
@@ -1006,13 +950,18 @@ if(use_weak_rates):
      f.write('\n')
      nw += 1
  
+ #the LMP reactions come in pairs (two channels of the same r-->p decay) sharing one
+ #neutrino energy loss rate; pair them with a counter over the weak reactions only
  ineu = 0
  ic = 1
+ iw = 0
  for ir,reac in enumerate(netc.reactions):
  
     if(reac.is_weak and not reac.is_refined):
 
-     if(ir % 2 == 0):
+     iw += 1
+
+     if(iw % 2 == 1):
 
       f.write('  lam_neu = 10**( & \n')
       f.write('  omu_omv*weak_neu(%d,idx_T9,idx_logrhoye) + & \n'%(ineu+1))
@@ -1025,7 +974,8 @@ if(use_weak_rates):
 
      else:
 
-        f.write('  E_neu_avg = lam_neu/(R(%d)+R(%d)) \n'%(ir,ir+1))
+        #average neutrino energy per decay [MeV]; guarded against underflow of both rates
+        f.write('  E_neu_avg = lam_neu/max(R(%d)+R(%d),tiny(rp1)) \n'%(ir,ir+1))
         f.write('  neu_rates(%d) = E_neu_avg*R(%d)*dt \n'%(ic,ir))
         f.write('  neu_rates(%d) = E_neu_avg*R(%d)*dt \n'%(ic+1,ir+1))
         f.write('\n') 
@@ -1086,14 +1036,23 @@ f.write('  tmp = rp1 \n')
 f.write('  tmpp = rp1 \n')
 
 f.write('\n')
-f.write('  do i=1,23 \n')
-f.write('   if((T9>=temp_part(i)) .and. (T9<temp_part(i+1))) then \n')
-f.write('    idx_temp = i \n')
-f.write('    tmp = temp_part(i) \n')
-f.write('    fac = (T9-tmp)/(temp_part(i+1)-tmp) \n')
-f.write('    exit \n')
-f.write('   end if \n')
-f.write('  end do \n')
+f.write('  !outside the table, the partition functions are taken at the table edge \n')
+f.write('  if(T9<=temp_part(1)) then \n')
+f.write('   idx_temp = 1 \n')
+f.write('   fac = rp0 \n')
+f.write('  else if(T9>=temp_part(24)) then \n')
+f.write('   idx_temp = 23 \n')
+f.write('   fac = rp1 \n')
+f.write('  else \n')
+f.write('   do i=1,23 \n')
+f.write('    if((T9>=temp_part(i)) .and. (T9<temp_part(i+1))) then \n')
+f.write('     idx_temp = i \n')
+f.write('     tmp = temp_part(i) \n')
+f.write('     fac = (T9-tmp)/(temp_part(i+1)-tmp) \n')
+f.write('     exit \n')
+f.write('    end if \n')
+f.write('   end do \n')
+f.write('  end if \n')
 f.write('\n')
 
 #for every species
@@ -1827,4 +1786,3 @@ with open(target, 'w') as fp:
 os.remove(target2)
 
 #==============#
-

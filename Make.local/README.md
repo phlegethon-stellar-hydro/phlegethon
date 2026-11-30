@@ -7,7 +7,7 @@ This directory contains machine-specific build configurations for the Phlegethon
 ### Default Setup (pkg-config)
 The default `../Makefile.config` uses automatic HDF5 detection via pkg-config. No setup needed:
 ```bash
-cd ../tests/hotbubble-2.0
+cd ../tests/hotbubble
 make
 ```
 
@@ -62,7 +62,7 @@ Hardcoded paths for HITS Genoa cluster:
 2. Create a new file, e.g., `Make.myhost`:
    ```makefile
    FC = mpifort
-   FFLAGS = -O3 -mtune=native -march=native -ftree-vectorize -ftree-vectorizer-verbose=0 -funroll-loops -fforce-addr -Wall -Wextra
+   FFLAGS = -O3 -mtune=native -march=native -ftree-vectorize -funroll-loops -Wall -Wextra
    INCLUDE = -I/path/to/hdf5/include
    LIBS = -L/path/to/hdf5/lib
    HDF5_LIB = -lhdf5 -lhdf5_fortran -lz
@@ -85,10 +85,12 @@ Hardcoded paths for HITS Genoa cluster:
    $(info ----------------------------------------)
    ```
 
-3. Use it:
-   ```bash
-   cp Make.myhost ../Makefile.config
+3. Use it: in `../Makefile.config`, replace the `include` line with
+   ```makefile
+   include ${SRC}/../Make.local/Make.myhost
    ```
+   (do not copy the file over `../Makefile.config`: that file also contains the
+   build rules shared by all test problems)
 
 ### For a Cluster or HPC System
 
@@ -105,7 +107,7 @@ Hardcoded paths for HITS Genoa cluster:
 
 3. Create configuration file with paths from step 2
 
-4. Copy to `../Makefile.config` before building
+4. Select it with the `include` line in `../Makefile.config` before building
 
 ## Environment Variables
 

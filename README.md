@@ -105,7 +105,7 @@ In the root directory of **phlegethon**, run
 ```bash
 bash data/get_data.sh
 ```
-This bash script will download a 541x271 Helmholtz EoS table from Frank Timmes' [cococubed](https://cococubed.com/code_pages/eos.shtml).
+This bash script will download a 541x201 Helmholtz EoS table from Frank Timmes' [cococubed](https://cococubed.com/code_pages/eos.shtml).
 
 ### 5. Compile the Fortran EoS modules
 
@@ -174,7 +174,7 @@ Contributor guidelines are available in [Contributing](docs/source/modules/contr
 
 | Name | GitHub | Affiliation |
 | --- | --- | --- |
-| Giovanni Leidi | [@GioLeidi](https://github.com/GioLeidi) | Heidelberg Institute for Theoretical Studies |
+| Giovanni Leidi | [@GioLeidi](https://github.com/GioLeidi) | Universität Graz |
 | Alexander Holas | [@AlexHls](https://github.com/AlexHls) | Heidelberg Institute for Theoretical Studies |
 | Kristián Vitovský | [@KristianVitovsky](https://github.com/KristianVitovsky) | Heidelberg Institute for Theoretical Studies |
 
@@ -183,7 +183,7 @@ Contributor guidelines are available in [Contributing](docs/source/modules/contr
 **PHLEGETHON** was originally written by Giovanni Leidi and is continuously under active development. Current support is provided by:
 - Giovanni Leidi
 - Alexander Holas
-- Kristian Vitovsky
+- Kristián Vitovský
 - Federico Rizzuti
 - Jonas Reichert
 - Korinna Bayer

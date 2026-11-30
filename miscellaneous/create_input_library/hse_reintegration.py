@@ -23,7 +23,7 @@ import phleos as phleos
 # - solar radius and common thermodynamic/radiative constants used by notebooks.
 R_SOL = 6.957e10
 C_LIGHT = 2.99792458e10
-A_RAD = 7.5657e-15
+A_RAD = 7.565733250280004e-15
 R_GAS = 83144621.0
 
 

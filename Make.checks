@@ -9,7 +9,8 @@
 #      (output mode, EOS, advection method, thermal diffusion,
 #      endianness, boundary conditions per face).
 #   3. Dependency checks: e.g. MHD flux solvers require USE_MHD,
-#      USE_NUCLEAR_NETWORK requires ADVECT_SPECIES, etc.
+#      USE_NUCLEAR_NETWORK requires ADVECT_SPECIES, options unsupported
+#      on a grid (cubed sphere) or in single precision, etc.
 #   4. Unknown boolean option detection: flags in OPTS not
 #      recognized by source.F90 are reported as warnings so that
 #      typos (e.g. FIX_TEMPERATURE_AR_X1U) are caught early.
@@ -195,19 +196,13 @@ $(error [Config] Flux solver '$(_MHD_FLUXES)' is a MHD Riemann solver and requir
 endif
 endif
 
-# 3.2 Non-MHD flux solver used together with USE_MHD (warning)
+# 3.2 Non-MHD flux solver used together with USE_MHD: no Riemann solver with the
+#     MHD interface is compiled in this case (link error "undefined reference to riemann_")
 _HYDRO_FLUXES := $(filter HLLC_FLUX LHLLC_FLUX,$(_FLUX_SET))
 ifneq ($(_HYDRO_FLUXES),)
 ifneq ($(filter USE_MHD,$(_OPTS_BOOL)),)
-$(warning [Config] Flux solver '$(_HYDRO_FLUXES)' is not a MHD Riemann solver \
-  but USE_MHD is enabled. Consider using HLLD_FLUX or LHLLD_FLUX instead)
-endif
-endif
-
-# 3.3 USE_RESISTIVITY requires USE_MHD
-ifneq ($(filter USE_RESISTIVITY,$(_OPTS_BOOL)),)
-ifeq ($(filter USE_MHD,$(_OPTS_BOOL)),)
-$(error [Config] USE_RESISTIVITY requires USE_MHD)
+$(error [Config] USE_MHD requires an MHD Riemann solver (HLLD_FLUX or LHLLD_FLUX), \
+  but '$(_HYDRO_FLUXES)' was selected)
 endif
 endif
 
@@ -245,6 +240,141 @@ endif
 ifneq ($(filter STS_EVOLVE_TEMP,$(_OPTS_BOOL)),)
 ifeq ($(filter THERMAL_DIFFUSION_STS,$(_OPTS_BOOL)),)
 $(error [Config] STS_EVOLVE_TEMP requires THERMAL_DIFFUSION_STS)
+endif
+endif
+
+# -------------------------------------------------------------
+# Generic helpers for the remaining dependency checks
+#   _require:      $(1) needs at least one of $(2)
+#   _incompatible: $(1) cannot be combined with any of $(2)
+# -------------------------------------------------------------
+_has = $(filter $(1),$(_OPTS_BOOL))
+_param = $(patsubst $(1)=%,%,$(filter $(1)=%,$(_OPTS_PARAMS)))
+
+define _require
+ifneq ($$(call _has,$(1)),)
+ifeq ($$(call _has,$(2)),)
+$$(error [Config] $(1) requires $(2))
+endif
+endif
+endef
+
+define _incompatible
+ifneq ($$(call _has,$(1)),)
+ifneq ($$(call _has,$(2)),)
+$$(error [Config] $(1) cannot be combined with $$(call _has,$(2)))
+endif
+endif
+endef
+
+_SDIMS := $(call _param,sdims_make)
+
+# 3.9 Gravity-related options require USE_GRAVITY
+$(foreach o,USE_WB EVOLVE_ETOT USE_GRAVITY_SOLVER USE_MONOPOLE_GRAVITY HSE_BCS,\
+  $(eval $(call _require,$(o),USE_GRAVITY)))
+
+# 3.10 Gravity-solver options
+$(foreach o,GMG_PRECONDITIONER GS_QUADRUPOLE_BCS GRAVITY_SOLVER_RK,\
+  $(eval $(call _require,$(o),USE_GRAVITY_SOLVER)))
+$(eval $(call _require,GS_OCTUPOLE_BCS,GS_QUADRUPOLE_BCS))
+
+# 3.11 USE_MONOPOLE_GRAVITY needs the radius array lgrid%r
+$(eval $(call _require,USE_MONOPOLE_GRAVITY,USE_INTERNAL_BOUNDARIES GEOMETRY_2D_POLAR \
+  GEOMETRY_2D_SPHERICAL GEOMETRY_3D_SPHERICAL GEOMETRY_CUBED_SPHERE))
+
+# 3.12 BALANCE_THERMAL_DIFFUSION uses the well-balanced equilibrium state
+$(eval $(call _require,BALANCE_THERMAL_DIFFUSION,USE_WB))
+
+# 3.13 Timmes opacities need the Helmholtz EoS and explicit species
+$(eval $(call _require,USE_TIMMES_KAPPA,HELMHOLTZ_EOS))
+$(eval $(call _require,USE_TIMMES_KAPPA,ADVECT_SPECIES))
+
+# 3.14 Thermal-diffusion sub-options
+$(foreach o,CONSTANT_THERMAL_CONDUCTIVITY FIX_TEMPERATURE_AT_X1L FIX_TEMPERATURE_AT_X1U \
+  FIX_TEMPERATURE_AT_X2L FIX_TEMPERATURE_AT_X2U FIX_TEMPERATURE_AT_X3L FIX_TEMPERATURE_AT_X3U,\
+  $(eval $(call _require,$(o),THERMAL_DIFFUSION_STS THERMAL_DIFFUSION_EXPLICIT)))
+
+# 3.15 Viscosity/resistivity
+_DNS_SET := $(filter DNS_EXPLICIT DNS_STS,$(_OPTS_BOOL))
+ifneq ($(call _more_than_one,$(_DNS_SET)),)
+$(error [Config] Choose at most one of DNS_EXPLICIT and DNS_STS)
+endif
+$(eval $(call _require,EVALUATE_DNS_TIMESTEP,DNS_STS))
+$(eval $(call _require,CONSTANT_DYNAMIC_VISCOSITY,DNS_EXPLICIT DNS_STS))
+
+# 3.16 Nuclear network: one integrator and one splitting scheme, sub-options need the network
+ifneq ($(call _has,USE_NUCLEAR_NETWORK),)
+_NN_INT := $(filter NUCLEAR_NETWORK_BE NUCLEAR_NETWORK_TRBDF2,$(_OPTS_BOOL))
+_NN_SPLIT := $(filter NUCLEAR_NETWORK_GODUNOV NUCLEAR_NETWORK_STRANG,$(_OPTS_BOOL))
+ifneq ($(words $(_NN_INT)),1)
+$(error [Config] USE_NUCLEAR_NETWORK requires exactly one of NUCLEAR_NETWORK_BE, NUCLEAR_NETWORK_TRBDF2)
+endif
+ifneq ($(words $(_NN_SPLIT)),1)
+$(error [Config] USE_NUCLEAR_NETWORK requires exactly one of NUCLEAR_NETWORK_GODUNOV, NUCLEAR_NETWORK_STRANG)
+endif
+endif
+$(foreach o,NUCLEAR_NETWORK_BE NUCLEAR_NETWORK_TRBDF2 NUCLEAR_NETWORK_GODUNOV NUCLEAR_NETWORK_STRANG \
+  USE_LMP_WEAK_RATES PARTITION_FUNCTIONS_FOR_REVERSE_RATES USE_ELECTRON_SCREENING \
+  SAVE_SPECIES_FLUXES BOOST_NUCLEAR_REACTIONS,\
+  $(eval $(call _require,$(o),USE_NUCLEAR_NETWORK)))
+
+# 3.17 Other option pairs
+$(eval $(call _require,USE_VARIABLE_VDAMPING,USE_VDAMPING))
+$(eval $(call _require,VARIABLE_EDOT,USE_EDOT))
+$(eval $(call _require,ONLY_CORIOLIS,COROTATING_FRAME))
+$(eval $(call _require,EMF_MPI_AWARE,USE_MHD))
+$(eval $(call _require,HSE_BCS,USE_INTERNAL_BOUNDARIES))
+$(foreach f,X1L X1U X2L X2U X3L X3U,\
+  $(eval $(call _require,$(f)_BFIELD_PMC,USE_MHD)) \
+  $(eval $(call _require,$(f)_BFIELD_PMC,$(f)_REFLECTIVE)))
+$(eval $(call _require,NONUNIFORM_RADIAL_NODES,GEOMETRY_2D_POLAR GEOMETRY_2D_CYLINDRICAL \
+  GEOMETRY_2D_SPHERICAL GEOMETRY_3D_SPHERICAL))
+
+# 3.18 Internal boundaries are implemented for Cartesian (and 2D cylindrical) grids only
+$(eval $(call _incompatible,USE_INTERNAL_BOUNDARIES,GEOMETRY_2D_POLAR GEOMETRY_2D_SPHERICAL \
+  GEOMETRY_3D_SPHERICAL GEOMETRY_CUBED_SPHERE))
+
+# 3.19 Cubed-sphere grid: only the hydrodynamics (HLLC/LHLLC), reflective boundaries and
+#      monopole gravity have cubed-sphere discretisations; the modules below would silently
+#      use the uniform-Cartesian formulas
+$(eval $(call _incompatible,GEOMETRY_CUBED_SPHERE,USE_MHD THERMAL_DIFFUSION_STS \
+  THERMAL_DIFFUSION_EXPLICIT DNS_EXPLICIT DNS_STS USE_GRAVITY_SOLVER \
+  X1L_OUTFLOW X1U_OUTFLOW X2L_OUTFLOW X2U_OUTFLOW X3L_OUTFLOW X3U_OUTFLOW \
+  X1L_DIODE X1U_DIODE X2L_DIODE X2U_DIODE X3L_DIODE X3U_DIODE))
+
+# 3.20 Single precision: the Helmholtz EoS and Timmes opacities use constants outside
+#      the range of 4-byte reals
+$(eval $(call _incompatible,USE_SINGLE_PRECISION,HELMHOLTZ_EOS USE_TIMMES_KAPPA))
+
+# 3.21 Spherical projections are 3D only
+ifneq ($(call _has,SAVE_SPHERICAL_PROJECTIONS),)
+ifneq ($(_SDIMS),3)
+$(error [Config] SAVE_SPHERICAL_PROJECTIONS requires sdims_make=3)
+endif
+endif
+
+# 3.22 Output rebinning (compression_factor_make > 1) is 3D only
+_CF := $(call _param,compression_factor_make)
+ifneq ($(strip $(_CF)),)
+ifneq ($(_CF),1)
+ifneq ($(_SDIMS),3)
+$(error [Config] compression_factor_make > 1 requires sdims_make=3)
+endif
+endif
+endif
+
+# 3.23 SAVE_PLANES writes nothing unless at least one nplanes_x*_make is given
+ifneq ($(call _has,SAVE_PLANES),)
+ifeq ($(strip $(call _param,nplanes_x1_make)$(call _param,nplanes_x2_make)$(call _param,nplanes_x3_make)),)
+$(error [Config] SAVE_PLANES requires at least one of nplanes_x1_make, nplanes_x2_make, nplanes_x3_make)
+endif
+endif
+
+# 3.24 PIG_XVAR_EOS: the table layout must be given explicitly
+ifneq ($(call _has,PIG_XVAR_EOS),)
+ifeq ($(strip $(call _param,pig_nX_make)),)
+$(warning [Config] PIG_XVAR_EOS without pig_nX_make: using defaults pig_nX=11, \
+  pig_Xlo=0.0, pig_Xhi=0.723; make sure they match the table)
 endif
 endif
 

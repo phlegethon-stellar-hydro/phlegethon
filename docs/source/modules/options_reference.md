@@ -30,9 +30,9 @@ Some of the options refer to sections, equations, or tables of the [instrument p
 | `nx1_make=64`  | Global number of grid cells in the `x1` direction. |
 | `nx2_make=64`  | Global number of grid cells in the `x2` direction. |
 | `nx3_make=64`  | Global number of grid cells in the `x3` direction. |
-| `ddx1_make=64`  | Number of local domains in the `x1` direction. |
-| `ddx2_make=64`  | Number of local domains in the `x2` direction. |
-| `ddx3_make=64`  | Number of local domains in the `x3` direction. |
+| `ddx1_make=2`  | Number of local domains in the `x1` direction. |
+| `ddx2_make=2`  | Number of local domains in the `x2` direction. |
+| `ddx3_make=1`  | Number of local domains in the `x3` direction. The number of MPI ranks must equal `ddx1_make*ddx2_make*ddx3_make` and each `nx*_make` must be divisible by the corresponding `ddx*_make` (checked at start-up; `ddx3_make=1` in 2D). Restart files can only be read back with the same decomposition. |
 | `ngc_make=2`  | Number of ghost cells (see Sect. 2.1). |
 | `nas_make=15`  | Number of active/passive scalars. |
 | `nspecies_make=12`  | Number of species participating in a nuclear reaction network (`nspecies_make<=nas_make`). |
@@ -49,10 +49,10 @@ To set a grid geometry, you need to define one of the following options:
 | `GEOMETRY_2D_CYLINDRICAL` | 2D cylindrical geometry (requires `sdims_make=2`) |
 | `GEOMETRY_2D_SPHERICAL` | 2D spherical geometry (requires `sdims_make=2`). |
 | `GEOMETRY_3D_SPHERICAL` | 3D spherical geometry (requires `sdims_make=3`). |
-| `GEOMETRY_CUBED_SPHERE` | 2D/3D cubed-sphere geometry of [Calhoun+08](https://ui.adsabs.harvard.edu/abs/2008SIAMR..50..723C/abstract). |
+| `GEOMETRY_CUBED_SPHERE` | 2D/3D cubed-sphere geometry of [Calhoun+08](https://ui.adsabs.harvard.edu/abs/2008SIAMR..50..723C/abstract). Only the hydrodynamics (`HLLC_FLUX`/`LHLLC_FLUX`), reflective boundaries and monopole gravity have cubed-sphere discretisations: `USE_MHD`, thermal diffusion, `DNS_EXPLICIT`/`DNS_STS`, `USE_GRAVITY_SOLVER` and outflow/diode boundaries are rejected by `Make.checks`. |
 
 For polar, cylindrical, or spherical grids, the user can enable arbitrarily nonuniform radial grid spacing with `NONUNIFORM_RADIAL_NODES`.
-In this case, the subroutine `create_geometry` must be defined by the user in `app.F90` (see, e.g., `tests/logarithmic-grid/app.F90`)
+In this case, the subroutine `create_geometry` must be defined by the user in `app.F90` (see, e.g., `tests/logarithmic_grid/app.F90`)
 The same applies when non-uniform Cartesian grids are enabled with `GEOMETRY_CARTESIAN_NONUNIFORM`.
 
 For `GEOMETRY_2D_CYLINDRICAL`, `NONUNIFORM_RADIAL_NODES` will also enable non-uniform vertical spacing. 
@@ -72,13 +72,13 @@ For `GEOMETRY_CUBED_SPHERE`, the following parameters must be defined at compile
 | `ONLY_CORIOLIS` | Excludes centrifugal acceleration source terms from the governing equations in the co-rotating reference frame. |
 | `USE_CONSTANT_ACCELERATION` | Applies a constant-acceleration body force to the system. In `app.F90`, the grid components of the acceleration vector must be defined in `lgrid%acc(1:sdims_make)`. |
 | `USE_MHD` | Enables ideal magnetohydrodynamics (solved with the CT-contact algorithm of [Gardiner+05](https://ui.adsabs.harvard.edu/abs/2005JCoPh.205..509G/abstract)). In `app.F90`, the face-centered magnetic field components must be filled, e.g., `lgrid%b_x1(i,j,k)` etc. |
-| `Mach_ct_make=1e-6_rp` | Minimum local Mach number to enable the (upwind) contact version of constrained transport. |
+| `Mach_ct_make=1e-6_rp` | Minimum local Mach number to enable the (upwind) contact version of constrained transport. The Mach number of the mass flux at each face is computed as $\rho v_n/(\bar\rho \bar c)$ with $\bar c^2=\Gamma_1 \bar p/\bar\rho$ (face-averaged states; $\Gamma_1$ from `USE_FASTEOS` if enabled, otherwise the adiabatic index). Note: before this was fixed the switch was normalised by $\bar\rho\,s_\mathrm{max}$ and therefore had units of length, so values tuned for older versions may need to be revised. |
 | `ADVECT_YE_IABAR` | Advects `ye` and the inverse of `abar` as active scalars. In the code, the mean molecular weight is then computed from these two quantities assuming a fully ionized medium. If this option is chosen , `nas` must be at least `2` to accomodate the two additional variables in `lgrid%prim`. In `app.F90`, they can be accessed with the indixes `i_ye` and `i_iabar`. Other active scalars can be defined starting from the index `i_iabar+1`. |
 |`ADVECT_SPECIES` | If declared, advects `nspecies` chemical species as active scalars. In the code, the mean molecular weight is then computed from the mass fractional abundances of the species assuming a fully ionized mixture. If this option is chosen , `nas_make` must be at least `nspecies_make` to accomodate the species in `lgrid%prim`. The species index goes from `i_as1` to `i_as1+nspecies`. In `app.F90`, before calling the `initialize_simulation` subroutine, `lgrid%A(:)` and `lgrid%Z(1:nspecies_make)` must be filled for each element (starting from index `1` to index `nspecies_make`) by providing the mass number and the charge number of the element, respectively. Make sure that the sum of the mass fractional abundances of the species is 1, otherwise the mean molecular weight of the gas will be wrong. Do not use this option in combination with `ADVECT_YE_IABAR`. |
 | `USE_GRAVITY` | Enables space dependent gravity (Newtonian gravity only). The cell-centered components of gravity must be filled in `app.F90` in `lgrid%grav(:,i,j,k)`. |
-| `CONST_GRAV_UNITY` | Sets `G=1` in the code |
+| `CONST_GRAV_UNITY` | Sets `G=1` in the code (otherwise CGS constants from CODATA 2018/2022 are used, e.g. $G=6.67430\times10^{-8}$). |
 | `EVOLVE_ETOT` | Evolves the total energy per unit volume, i.e., $e \rightarrow e +  \phi$. In `app.F90`, the cell-centered and face-centered gravitational potential must be filled as, e.g., `lgrid%phi_cc(i,j,k)`, `lgrid%phi_x1(i,j,k)`, etc.  |
-| `USE_NUCLEAR_NETWORK` | Couples a time-dependent nuclear network to the system of conservation laws, in Godunov-split fashion by default (see Sect. 2.13). The network solver is time-implicit. The network has to be used in combination with the option `ADVECT_SPECIES`. The number of reactions (`nreacs_make`) must be defined in the Makefile. Furthermore, the network solver needs the functions `compute_network_rates`, `compute_network_residuals`, `compute_network_jacobian`, and `compute_network_dedt`, all of which must be defined in `app.F90` (see `tests/nuclear-network` for an example of the usage of the nuclear network solver). A python script (`./miscellaneous/create_network/create_network.py`) is provided to automatically generate the Fortran code based on the array of input isotopes, density and temperature conditions, and the timescale of interest. |
+| `USE_NUCLEAR_NETWORK` | Couples a time-dependent nuclear network to the system of conservation laws, in Godunov-split fashion by default (see Sect. 2.13). The network solver is time-implicit. The network has to be used in combination with the option `ADVECT_SPECIES`. The number of reactions (`nreacs_make`) must be defined in the Makefile. Exactly one integrator (`NUCLEAR_NETWORK_BE` or `NUCLEAR_NETWORK_TRBDF2`) and one coupling scheme (`NUCLEAR_NETWORK_GODUNOV` or `NUCLEAR_NETWORK_STRANG`) must be selected. Furthermore, the network solver needs the routines `extract_network_information`, `compute_jina_rates`, `compute_network_residuals` and, depending on the options, `compute_weak_rates`, `compute_weak_neuloss`, `use_partition_functions` and `screen_rates`, all of which must be defined in `app.F90` (see `tests/nuclear-network` for an example of the usage of the nuclear network solver). A python script (`./miscellaneous/create_network/create_network.py`) is provided to automatically generate the Fortran code based on the array of input isotopes, density and temperature conditions, and the timescale of interest. |
 | `THERMAL_DIFFUSION_EXPLICIT` | Enables thermal diffusion solved explicitly in time-unsplit fashion (unstable if the time step is longer than the parabolic CFL criterion, see Sect. 2.10). The cell-centered opacity must be filled in `app.F90` as `lgrid%kappa(i,j,k)`. |
 | `THERMAL_DIFFUSION_STS` | Enables radiative diffusion solved with the RKL2 super time stepper of [Meyer+14](https://ui.adsabs.harvard.edu/abs/2014JCoPh.257..594M/abstract) (see, Sect. 2.10). The cell-centered opacity must be filled in `app.F90` as `lgrid%kappa(i,j,k)`. |
 | `USE_EDOT` | Enables time independent heating. The heating rate per unit volume (`lgrid%edot(i,j,k)`) must be provided in `app.F90` at every cell center. |
@@ -103,7 +103,7 @@ For `GEOMETRY_CUBED_SPHERE`, the following parameters must be defined at compile
 | `X2U_REFLECTIVE` | Reflecting boundary conditions at the upper x2 boundary. |
 | `X3L_REFLECTIVE` | Reflecting boundary conditions at the lower x3 boundary. |
 | `X3U_REFLECTIVE` | Reflecting boundary conditions at the upper x3 boundary. |
-| `X1L_OUTFLOW` | Outflow boundary conditions at the lower x1 boundary. |
+| `X1L_OUTFLOW` | Outflow boundary conditions at the lower x1 boundary. All variables are copied into the ghost cells as a mirror image of the interior (ghost cell $-k$ takes the value of interior cell $k$), i.e. with zero normal gradient at the boundary face; this is not the zero-order extrapolation (copy of the last cell) used in some other codes. The same applies to the other `OUTFLOW` options. |
 | `X1U_OUTFLOW` | Outflow boundary conditions at the upper x1 boundary. |
 | `X2L_OUTFLOW` | Outflow boundary conditions at the lower x2 boundary. |
 | `X2U_OUTFLOW` | Outflow boundary conditions at the upper x2 boundary. |
@@ -121,14 +121,14 @@ For `GEOMETRY_CUBED_SPHERE`, the following parameters must be defined at compile
 | `X2U_BFIELD_PMC` | For reflective MHD boundaries, applies pseudo-magnetic-conductor treatment at the upper x2 boundary. |
 | `X3L_BFIELD_PMC` | For reflective MHD boundaries, applies pseudo-magnetic-conductor treatment at the lower x3 boundary. |
 | `X3U_BFIELD_PMC` | For reflective MHD boundaries, applies pseudo-magnetic-conductor treatment at the upper x3 boundary. |
-| `FIX_TEMPERATURE_AT_X1L` | Fixes the temperature (in this example) at the lower x1 boundary only for the thermal diffusion step. If `USE_WB` is enabled, the temperature at the boundaries is fixed using the equilibrium state, otherwise the temperature must be provided at each lower and upper domain boundary by filling the 3-element arrays (1 element per spatial dimension) `lgrid%Tl(:)` and `grid%Tu(:)`, respectively. |
+| `FIX_TEMPERATURE_AT_X1L` | Fixes the temperature (in this example) at the lower x1 boundary only for the thermal diffusion step. If `USE_WB` is enabled, the temperature at the boundaries is fixed using the equilibrium state, otherwise the temperature must be provided at each lower and upper domain boundary by filling the 3-element arrays (1 element per spatial dimension) `lgrid%Tl(:)` and `lgrid%Tu(:)`, respectively. The ghost-cell temperature is extrapolated linearly through the wall value; if this would give less than 10% of the wall temperature (very steep gradients), a geometric extrapolation $T_w^2/T_\mathrm{in}$ is used instead so that the ghost temperature stays positive. Requires a thermal-diffusion method (`DNS_EXPLICIT` or `DNS_STS`). |
 | `FIX_TEMPERATURE_AT_X1U` | Same as `FIX_TEMPERATURE_AT_X1L`, but for the upper x1 boundary. |
 | `FIX_TEMPERATURE_AT_X2L` | Same as `FIX_TEMPERATURE_AT_X1L`, but for the lower x2 boundary. |
 | `FIX_TEMPERATURE_AT_X2U` | Same as `FIX_TEMPERATURE_AT_X1L`, but for the upper x2 boundary. |
 | `FIX_TEMPERATURE_AT_X3L` | Same as `FIX_TEMPERATURE_AT_X1L`, but for the lower x3 boundary. |
 | `FIX_TEMPERATURE_AT_X3U` | Same as `FIX_TEMPERATURE_AT_X1L`, but for the upper x3 boundary. |
-|`USE_INTERNAL_BOUNDARIES` | Imposes reflecting boundary conditions at solid interfaces embedded in the numerical domain. This option only works for Cartesian grids and requires `lgrid%is_solid(i,j,k)` to be filled at every cell center in `app.F90`, including the ghost cells (`is_solid=1` for solid cells, `is_solid=0` otherwise). |
-| `HSE_BCS` | Extrapolates the value of the pressure from the last layer of cells in the computational domain to ghost-cell locations assuming hydrostatic equilibrium. Gas density, temperature, and the gammae/c coefficients (when used) are extrapolated to the ghost cells with 2nd-order accuracy. This option works only in combination with `USE_INTERNAL_BOUNDARIES`. |
+|`USE_INTERNAL_BOUNDARIES` | Imposes reflecting boundary conditions at solid interfaces embedded in the numerical domain. This option only works for Cartesian grids (2D cylindrical grids compile but are untested) and requires `lgrid%is_solid(i,j,k)` to be filled at every cell center in `app.F90`, including the ghost cells (`is_solid=1` for solid cells, `is_solid=0` otherwise). Before each directional sweep, the two layers of solid cells next to the fluid are filled with mirror images of the fluid cells (normal velocity and normal magnetic field reversed); where a solid region is thinner than four cells along a direction, the cell is filled from the fluid side that comes last in index order. The filled cells are then exchanged between MPI ranks, so results do not depend on the domain decomposition. |
+| `HSE_BCS` | Extrapolates the value of the pressure from the last layer of cells in the computational domain to ghost-cell locations assuming hydrostatic equilibrium. Gas density, temperature, and the gammae/c coefficients (when used) are extrapolated to the ghost cells with 2nd-order accuracy. This option works only in combination with `USE_INTERNAL_BOUNDARIES` and `USE_GRAVITY`. The pressure offset uses the actual distance between cell centres, so it also works on `GEOMETRY_CARTESIAN_NONUNIFORM` grids. |
 
 With reflecting boundary conditions, the option, e.g., `X1L_BFIELD_PMC` imposes zero gradient for the normal component and zero for the transverse component of the field.
 
@@ -193,7 +193,7 @@ Alternatively, one can use the `PIG_XVAR` Eos of Vetter et al. 2026, in prep.
 
 With `PIG_XVAR_EOS`, the hydrogen mass fraction abundance must be provided at cell centers in `lgrid%prim(i_as1,:,:,:)` in `app.F90`.
 
-With `USE_PRAD`, `HELMHOLTZ_EOS`, `PIG_EOS`, or `PIG_XVAR_EOS`, the option `USE_FASTEOS` reconstructs a pair of states for sound speed and internal energy at every grid cell interface to avoid calling the Helmholtz EoS within the Riemann solver subroutine (see Sect. 2.6). If this option is used in combination with `USE_WB`, the equilibrium state for the thermodynamic variable `gammae` must be provided at cell centers and cell faces (i.e., `lgrid%eq_gammae_cc(i,j,k)`, `lgrid%eq_gammae_x1(i,j,k)`, etc., see `./tests/hotbubble-2.0-helmholtz`).
+With `USE_PRAD`, `HELMHOLTZ_EOS`, `PIG_EOS`, or `PIG_XVAR_EOS`, the option `USE_FASTEOS` reconstructs a pair of states for sound speed and internal energy at every grid cell interface to avoid calling the Helmholtz EoS within the Riemann solver subroutine (see Sect. 2.6). If this option is used in combination with `USE_WB`, the equilibrium state for the thermodynamic variable `gammae` must be provided at cell centers and cell faces (i.e., `lgrid%eq_gammae_cc(i,j,k)`, `lgrid%eq_gammae_x1(i,j,k)`, etc., see `./tests/hotbubble-helmholtz`).
 
 ### 7. Time Integration (see Sect. 2.9)
 
@@ -252,7 +252,7 @@ For `LHLL-type` solvers, if both low-Mach and supersonic flows need to be captur
 | Option | Meaning |
 | --- | --- |
 | `USE_WB` | uses the Deviation method of [Berberich+19](https://ui.adsabs.harvard.edu/abs/2019arXiv190305154B/abstract). In `app.F90`, the cell-centered and face-centered components of $\rho$ and $P$ must be filled as, e.g., `lgrid%eq_prim_cc(i_rho:i_p:i_T,i,j,k)` and `lgrid%eq_prim_x1(i_rho:i_p:i_T,,i,j,k)` etc. |
-| `USE_GRAVITY_SOLVER` | Enables time-dependent gravity by solving Poisson's equation (see Sect. 2.12), in Godunov-splitting fashion unless `GRAVITY_SOLVER_RK` is enabled. Boundary conditions are imposed on the gravitational potential by computing the monopole expansion of the mass distribution on the grid. This option only works for uniform or nonuniform Cartesian grids and can be used in combination with internal boundaries. |
+| `USE_GRAVITY_SOLVER` | Enables time-dependent gravity by solving Poisson's equation (see Sect. 2.12), in Godunov-splitting fashion unless `GRAVITY_SOLVER_RK` is enabled. Boundary conditions are imposed on the gravitational potential by computing the monopole expansion of the mass distribution on the grid. This option only works for uniform or nonuniform Cartesian grids and can be used in combination with internal boundaries. The source of Poisson's equation is $4\pi G(\rho-\rho_\mathrm{bg})$, where the background density `lgrid%gs_rho_bg` is initialised to `0` by `initialize_simulation` and may be set in `app.F90` afterwards. |
 | `GMG_PRECONDITIONER` | Uses geometric multigrid as preconditioning for the gravity solver. This option is not supported if internal boundaries are used and only works for 3D grids. When this option is enabled, the user must provide the subroutine `fill_gmg_grids` in app.F90 (see e.g., tests/gravity-solver). |
 | `gmg_max_level_make=7` | Maximum number of grids used by the GMG preconditioner.|
 | `gmg_niter_coarse_make=5` | Number of weighted Jacobi iterations on the coarsest grid. |
@@ -263,7 +263,7 @@ For `LHLL-type` solvers, if both low-Mach and supersonic flows need to be captur
 | `GS_QUADRUPOLE_BCS` | Adds the quadrupole expansion term of the mass distribution to compute boundary conditions for the gravitational potential. |
 | `GS_OCTUPOLE_BCS` | Adds the octupole expansion term of the mass distribution to compute boundary conditions for the gravitational potential (must be used in combination with `GS_QUADRUPOLE_BCS`). |
 | `gs_tol_make=1e-4_rp` | Minimum tolerance for the iterative gravity solver, measured in L2 mean error norm (see Eq. 104). |
-| `USE_MONOPOLE_GRAVITY` | Employs a monopole gravity solver. This option only works for internal boundaries (both 2D and 3D). |
+| `USE_MONOPOLE_GRAVITY` | Employs a monopole gravity solver. This option needs the radius array `lgrid%r`, i.e. internal boundaries or a polar/spherical/cubed-sphere grid (both 2D and 3D). |
 
 ### 10a. Thermal diffusion options
 
@@ -272,7 +272,7 @@ For `LHLL-type` solvers, if both low-Mach and supersonic flows need to be captur
 | `STS_EVOLVE_TEMP` | Solves the temperature equation rather than the internal energy equation during the radiative diffusion step (see Sect. 2.10). To increase performance, the heat capacity $c_v$ is held fixed during the time step, so that the EoS does not have to be evaluated in every substep of the super time stepper. |
 | `EVALUATE_PARABOLIC_TIMESTEP` | Adaptively changes the number of substeps in the super time stepper when `THERMAL_DIFFUSION_STS` is used. |
 | `BALANCE_THERMAL_DIFFUSION` | Balances the thermal diffusion operator using the equilibrium states from the well-balancing method (needs `USE_WB`). |
-| `USE_TIMMES_KAPPA` | Enables the computation of radiative+conductive opacities as a function of density, composition and temperature according to [Timmes+2000](https://ui.adsabs.harvard.edu/abs/2000ApJ...528..913T/abstract) (implementation basde on [cococubed](https://cococubed.com/code_pages/kap.shtml)) |
+| `USE_TIMMES_KAPPA` | Enables the computation of radiative+conductive opacities as a function of density, composition and temperature according to [Timmes+2000](https://ui.adsabs.harvard.edu/abs/2000ApJ...528..913T/abstract) (implementation based on [cococubed](https://cococubed.com/code_pages/kap.shtml)). Requires `HELMHOLTZ_EOS` and `ADVECT_SPECIES` and double precision. Densities outside the Helmholtz table are clamped to the table range. |
 | `USERDEF_KAPPA` | Allows the user to prescribe an analytical form of the opacity. The array `lgrid%kappa(:,:,:)` must be filled over the whole local grid (including halo cells) in `subroutine compute_userdef_kappa(mgrid,lgrid,tau)`. Here, `tau` specifies the time at which the opacity is evaluated and can be used when the opacity has an explicit time dependence. This subroutine must be provided by the user in `app.F90`. |
 | `CONSTANT_THERMAL_CONDUCTIVITY` | Keeps the thermal conductivity at each cell center, stored in `lgrid%kappa(i,j,k)`, constant in time. |
 
@@ -295,7 +295,9 @@ For `LHLL-type` solvers, if both low-Mach and supersonic flows need to be captur
 | `NUCLEAR_NETWORK_TRBDF2` | Uses the esdirk23 method (3 stages, 2nd-order) to solve the nuclear network. |
 | `nn_nltol_make=1e-13_rp` | Tolerance of the nonlinear solver used in the nuclear network calculation. |
 | `nn_ltol_make=1e-13_rp` | Tolerance of the iterative linear solver (bicgstab) used in the nuclear network calculation. |
-| `nn_Tmin_make=1e6_rp` | Minimum temperature to activate the network. |
+| `nn_Tmin_make=1e6_rp` | Minimum temperature to activate the network. Note that the network clamps $T_9$ to 10. |
+| `nn_max_iter_make=100` | Maximum number of Newton iterations of the network solver per cell and stage (a warning is printed if it is reached). |
+| `nn_max_lin_iter_make=1000` | Maximum number of BiCGSTAB iterations of the network's linear solver (a warning is printed if it is reached). |
 | `USE_ELECTRON_SCREENING` | Uses electron screening corrections for reaction rates (2-body reactions only for now), based on [Wallace+1982](https://ui.adsabs.harvard.edu/abs/1982ApJ...258..696W/abstract). |
 | `BOOST_NUCLEAR_REACTIONS` | Activates boosting of nuclear reactions rates (note: both the rate of change of the abundances and the nuclear energy generation will be boosted). |
 | `boost_reacs_make=100.0_rp` | Boost factor for the nuclear reactions rates. |
@@ -311,7 +313,7 @@ For `LHLL-type` solvers, if both low-Mach and supersonic flows need to be captur
 | `nu_damp_make=0.01_rp` | Maximum damping frequency in $\mathrm{s}^-1$ |
 | `rmin_damp_make=1.0e10_rp` | Radius at which damping starts. |
 | `rmax_damp_make=1.5e10_rp` | Radius beyond which the damping is set to its maximum value. |
-| `USE_VARIABLE_VDAMPING` | Enables a time-dependent velocity damping. Only works with `USE_VDAMPING`. Until `tmax_damp_make` the maximum damping `nu_damp_make` frequency is used. For the time between `tmax_damp_make` and `t_end_damp_make`, the maximum damping frequency is modulated by a function of the form $\cos(\pi*(t-t_\mathrm{max})/(t_\mathrm{end}-t_\mathrm{max}))$. After tend_damp, the maximum damping frequency `nu_damp_make` is set to `0`. |
+| `USE_VARIABLE_VDAMPING` | Enables a time-dependent velocity damping. Only works with `USE_VDAMPING`. Until `tmax_damp_make` the maximum damping `nu_damp_make` frequency is used. For the time between `tmax_damp_make` and `tend_damp_make`, the maximum damping frequency is modulated by a function of the form $\cos(\pi(t-t_\mathrm{max})/(2(t_\mathrm{end}-t_\mathrm{max})))$, which decreases smoothly from 1 to 0. After `tend_damp_make`, the maximum damping frequency `nu_damp_make` is set to `0`. |
 | `tmax_damp_make=1000.0_rp` | Time in $\mathrm{s}$ of simulation time for which to apply the full maximum damping frequency. |
 | `tend_damp_make=1500.0_rp` | Time in $\mathrm{s}$ of simulation time when velocity damping is set to `0`. |
 
@@ -336,12 +338,12 @@ For `LHLL-type` solvers, if both low-Mach and supersonic flows need to be captur
 | `info_terminal_rate_make=100000` | Frequency at which the simulation time, cycle, and time step are written to terminal. Further information on the gravity solver or the thermal diffusion step (if used) is also shown. |
 | `dt_restart_make=100.0_rp` | Dumps a restart file every `dt_restart_make` of wall clock time (in seconds). |
 | `RESTART_LAST` | Restarts the simulation from the restart file indicated in the last line of `restart_info.txt` (by default, the last restart). The restart files are saved in the `restarts` directory, which is automatically created at compile time. |
-| `SAVE_RPROFS` | Dumps horizontal Reynolds averages as functions of radius to a separate hdf5 output channel (for all grids except `GRID_2D_CYLINDRICAL`). |
-| `rprofs_dt_dump_make=1.0_rp` | Output cadence of the horizontal averages in units of simulation time. |
+| `SAVE_RPROFS` | Dumps horizontal Reynolds averages as functions of radius to a separate hdf5 output channel (for all grids except `GEOMETRY_2D_CYLINDRICAL`). |
+| `rprofs_dt_dump_make=1.0_rp` | Output cadence of the horizontal averages in units of simulation time. The cadence is converted once into a number of steps using the time step at step 0 (at least 1 step), so with `VARIABLE_TIMESTEP` the actual interval in simulation time follows the time step. The same holds for `planes_dt_dump_make`, `rays_dt_dump_make` and `spj_dt_dump_make`. |
 | `SAVE_PLANES` | Dumps 2D slices (planes) to a separate hdf5 output channel (only if `sdims_make=3`). In `app.F90`, the indices of the slices must be provided as `lgrid%planes_x1_index(<plane index>) = <x1 index>` and analogously for slices in the other directions. Planes are saved in the `planes` directory, which is automatically created at compile time. |
 | `nplanes_x1_make=2` | Number of `(x2,x3)` planes to be saved to output. |
 | `nplanes_x2_make=4` | Number of `(x1,x3)` planes to be saved to output. |
-| `nplanes_x3_make=1` | Number of `(x1,x2)` planes to be saved to output. |
+| `nplanes_x3_make=1` | Number of `(x1,x2)` planes to be saved to output. With `SAVE_PLANES`, at least one of `nplanes_x1_make`, `nplanes_x2_make`, `nplanes_x3_make` must be given (planes in a direction are only written if its `nplanes_x*_make` is defined). |
 | `planes_dt_dump_make=1.0_rp` | Output cadence of the planes in units of simulation time. |
 | `SAVE_SPHERICAL_PROJECTIONS` | Dumps spherical projections onto given radii (only if `sdims_make=3` and if `USE_INTERNAL_BOUNDARIES` is declared). Spherical projections are saved in the `spj` directory, which is automatically created at compile time. |
 | `nspj_make=5` | number of spherical projections |
@@ -361,7 +363,7 @@ For `LHLL-type` solvers, if both low-Mach and supersonic flows need to be captur
 
 | Option| Meaning |
 | --- | --- |
-| `USE_SINGLE_PRECISION` / `USE_DOUBLE_PRECISION` | Floating-point precision mode. |
+| `USE_SINGLE_PRECISION` / `USE_DOUBLE_PRECISION` | Floating-point precision mode. Single precision cannot be combined with `HELMHOLTZ_EOS` or `USE_TIMMES_KAPPA`. |
 | `LITTLE_ENDIAN`  / `BIG_ENDIAN`| Endianness setting for binary I/O paths. |
 | `ENFORCE_BARRIERS` | Enforces mpi-barrier calls before communication calls. |
 | `EMF_MPI_AWARE` | Averages the emf on cell edges shared between neighboring MPI subdomains, so that all processes use an identical value. This keeps the constrained transport update consistent across domain boundaries, at the cost of extra communication each step. | 

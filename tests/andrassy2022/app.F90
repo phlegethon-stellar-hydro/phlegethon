@@ -138,7 +138,10 @@ subroutine setup(mgrid,lgrid)
      (sin(3.0_rp*CONST_PI*x)+cos(CONST_PI*x))*&
      (sin(3.0_rp*CONST_PI*z)-cos(CONST_PI*z))
 
-     call random_number(rnd)
+     ! deterministic pseudo-noise from the global cell index, so that the initial
+     ! condition does not depend on the number of MPI ranks (random_number is per rank)
+     rnd = sin(12.9898_rp*real(i,kind=rp)+78.233_rp*real(j,kind=rp)+37.719_rp*real(k,kind=rp))*43758.5453_rp
+     rnd = rnd-floor(rnd)
 
      rho_pert = rho_pert+5e-7_rp*(2.0_rp*rnd-1.0_rp)
      rho = rho_hse + rho_pert
