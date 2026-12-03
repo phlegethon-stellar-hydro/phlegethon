@@ -10198,7 +10198,7 @@ contains
            end do
 #ifdef USE_WB
            p_eq = lgrid%eq_gammae_x1(i,j,k)
-           lgrid%ru%gammafL(1)%val(1,i) = lgrid%ru%gammafL(1)%val(1,i) + p_eq
+           lgrid%ru%gammafR(1)%val(1,i) = lgrid%ru%gammafR(1)%val(1,i) + p_eq
 #endif
           endif
 
@@ -10208,7 +10208,7 @@ contains
            end do
 #ifdef USE_WB
            p_eq = lgrid%eq_gammae_x1(i+1,j,k)
-           lgrid%ru%gammafR(1)%val(1,i+1) = lgrid%ru%gammafR(1)%val(1,i+1) + p_eq
+           lgrid%ru%gammafL(1)%val(1,i+1) = lgrid%ru%gammafL(1)%val(1,i+1) + p_eq
 #endif
           endif
 #endif
