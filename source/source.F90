@@ -9385,24 +9385,6 @@ contains
       end do
      end do
 
-     ! The fill above writes each solid cell from the nearest fluid cells (last write wins,
-     ! in ascending order). Every owned cell sees the same writers as in a serial run; ghost
-     ! cells owned by a neighbouring rank are now replaced by the owner's values, so the
-     ! result does not depend on the domain decomposition.
-#ifdef ENFORCE_BARRIERS
-     call mpi_barrier(mgrid%comm_cart,ierr)
-#endif
-     call communicate_ndarray(mgrid,nvars,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%prim,.false.,only_dir=1)
-#ifdef USE_MHD
-     call communicate_ndarray(mgrid,sdims,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%b_cc,.false.,only_dir=1)
-#endif
-#if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
-     call communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%temp,.false.,only_dir=1)
-#endif
-#ifdef USE_FASTEOS
-     call communicate_ndarray(mgrid,2,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%gammaf,.false.,only_dir=1)
-#endif
-
 #endif
 
 #if defined(USE_SHOCK_FLATTENING) || defined(USE_USERDEF_SHOCK_FLATTENING)
@@ -10628,24 +10610,6 @@ contains
        end do
       end do
      end do
-
-     ! The fill above writes each solid cell from the nearest fluid cells (last write wins,
-     ! in ascending order). Every owned cell sees the same writers as in a serial run; ghost
-     ! cells owned by a neighbouring rank are now replaced by the owner's values, so the
-     ! result does not depend on the domain decomposition.
-#ifdef ENFORCE_BARRIERS
-     call mpi_barrier(mgrid%comm_cart,ierr)
-#endif
-     call communicate_ndarray(mgrid,nvars,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%prim,.false.,only_dir=2)
-#ifdef USE_MHD
-     call communicate_ndarray(mgrid,sdims,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%b_cc,.false.,only_dir=2)
-#endif
-#if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
-     call communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%temp,.false.,only_dir=2)
-#endif
-#ifdef USE_FASTEOS
-     call communicate_ndarray(mgrid,2,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%gammaf,.false.,only_dir=2)
-#endif
 
 #endif
 
@@ -11914,24 +11878,6 @@ contains
        end do
       end do
      end do
-
-     ! The fill above writes each solid cell from the nearest fluid cells (last write wins,
-     ! in ascending order). Every owned cell sees the same writers as in a serial run; ghost
-     ! cells owned by a neighbouring rank are now replaced by the owner's values, so the
-     ! result does not depend on the domain decomposition.
-#ifdef ENFORCE_BARRIERS
-     call mpi_barrier(mgrid%comm_cart,ierr)
-#endif
-     call communicate_ndarray(mgrid,nvars,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%prim,.false.,only_dir=3)
-#ifdef USE_MHD
-     call communicate_ndarray(mgrid,sdims,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%b_cc,.false.,only_dir=3)
-#endif
-#if defined(HELMHOLTZ_EOS) || defined(USE_PRAD) || defined(PIG_EOS) || defined(PIG_XVAR_EOS)
-     call communicate_array(mgrid,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%temp,.false.,only_dir=3)
-#endif
-#ifdef USE_FASTEOS
-     call communicate_ndarray(mgrid,2,lx1,ux1,lx2,ux2,lx3,ux3,ngc,lgrid%gammaf,.false.,only_dir=3)
-#endif
 
 #endif
 
