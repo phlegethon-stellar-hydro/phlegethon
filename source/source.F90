@@ -392,6 +392,14 @@ module source
 #endif
 
 #ifdef USE_NUCLEAR_NETWORK
+
+#if defined(NUCLEAR_NETWORK_LU) && defined(NUCLEAR_NETWORK_BICGSTAB)
+#error "choose only one of NUCLEAR_NETWORK_LU and NUCLEAR_NETWORK_BICGSTAB"
+#endif
+#if !defined(NUCLEAR_NETWORK_LU) && !defined(NUCLEAR_NETWORK_BICGSTAB)
+#define NUCLEAR_NETWORK_LU
+#endif
+
  real(kind=rp), parameter :: nn_nltol = &
 #ifdef nn_nltol_make
   nn_nltol_make
@@ -27606,7 +27614,11 @@ end subroutine bcs_dns
         exit
        end if
 
+#ifdef NUCLEAR_NETWORK_BICGSTAB
        call nuclear_network_bicgstab(res,jac,dY)
+#elif defined(NUCLEAR_NETWORK_LU)
+       call nuclear_network_lu(res,jac,dY)
+#endif
   
        do iv=1,nspecies
         Y(iv) = Y(iv) + dY(iv)
@@ -27690,7 +27702,11 @@ end subroutine bcs_dns
         exit
        end if
  
+#ifdef NUCLEAR_NETWORK_BICGSTAB
        call nuclear_network_bicgstab(res,jac,dY)
+#elif defined(NUCLEAR_NETWORK_LU)
+       call nuclear_network_lu(res,jac,dY)
+#endif
  
        do iv=1,nspecies
         Y(iv) = Y(iv) + dY(iv)
@@ -27794,8 +27810,12 @@ end subroutine bcs_dns
         exit
        end if
 
+#ifdef NUCLEAR_NETWORK_BICGSTAB
        call nuclear_network_bicgstab(res,jac,dY)
-  
+#elif defined(NUCLEAR_NETWORK_LU)
+       call nuclear_network_lu(res,jac,dY)
+#endif
+
        do iv=1,nspecies
         Y(iv) = Y(iv) + dY(iv)
        end do 
@@ -27957,6 +27977,99 @@ end subroutine bcs_dns
   end do
 
  end subroutine nuclear_network_step
+
+ ! Solves jac dY = -res (same interface and result as
+ ! nuclear_network_bicgstab) by LU factorization with partial
+ ! pivoting. Exact up to rounding: no nn_ltol, nn_max_lin_iter.
+ subroutine nuclear_network_lu(res,jac,dY)
+   real(kind=rp), dimension(1:nspecies), intent(in) :: res
+   real(kind=rp), dimension(1:nspecies,1:nspecies), intent(in) :: jac
+   real(kind=rp), dimension(1:nspecies), intent(inout) :: dY
+
+   real(kind=rp), dimension(1:nspecies,1:nspecies) :: a
+   integer, dimension(1:nspecies) :: ipiv
+   integer :: i, j, k, kp, itmp
+   real(kind=rp) :: amax, l, tmp
+
+   ! work on a copy (jac is intent(in)); ipiv records the row swaps
+   do j=1,nspecies
+    do i=1,nspecies
+     a(i,j) = jac(i,j)
+    end do
+   end do
+   do i=1,nspecies
+    ipiv(i) = i
+   end do
+
+   ! factorization: P a = L U, L unit lower triangular (multipliers
+   ! stored below the diagonal), U on and above the diagonal
+   do k=1,nspecies
+
+    ! pivot: the largest |a(i,k)|, i >= k
+    kp = k
+    amax = abs(a(k,k))
+    do i=k+1,nspecies
+     if(abs(a(i,k)) > amax) then
+      amax = abs(a(i,k))
+      kp = i
+     end if
+    end do
+
+    ! singular matrix: dY = 0, the Newton iteration then stops at
+    ! nn_max_iter (as with a BiCGSTAB breakdown)
+    if(amax <= tiny(rp1)) then
+     write(*,'(" NN: singular Jacobian in LU, column ",I0)') k
+     do i=1,nspecies
+      dY(i) = rp0
+     end do
+     return
+    end if
+
+    ! swap rows k and kp (whole rows, multipliers included)
+    if(kp /= k) then
+     do j=1,nspecies
+      tmp = a(k,j)
+      a(k,j) = a(kp,j)
+      a(kp,j) = tmp
+     end do
+     itmp = ipiv(k)
+     ipiv(k) = ipiv(kp)
+     ipiv(kp) = itmp
+    end if
+
+    ! eliminate below the pivot
+    tmp = rp1/a(k,k)
+    do i=k+1,nspecies
+     l = a(i,k)*tmp
+     a(i,k) = l
+     if(abs(l) > rp0) then
+      do j=k+1,nspecies
+       a(i,j) = a(i,j) - l*a(k,j)
+      end do
+     end if
+    end do
+
+   end do
+
+   ! forward substitution, L z = P (-res)
+   do i=1,nspecies
+    tmp = -res(ipiv(i))
+    do j=1,i-1
+     tmp = tmp - a(i,j)*dY(j)
+    end do
+    dY(i) = tmp
+   end do
+
+   ! back substitution, U dY = z
+   do i=nspecies,1,-1
+    tmp = dY(i)
+    do j=i+1,nspecies
+     tmp = tmp - a(i,j)*dY(j)
+    end do
+    dY(i) = tmp/a(i,i)
+   end do
+
+ end subroutine nuclear_network_lu
 
  subroutine nuclear_network_bicgstab(res,jac,dY)
    real(kind=rp), dimension(1:nspecies), intent(in) :: res

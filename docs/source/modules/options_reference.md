@@ -293,6 +293,8 @@ For `LHLL-type` solvers, if both low-Mach and supersonic flows need to be captur
 | `NUCLEAR_NETWORK_STRANG` | Uses Strang splitting (2nd-order) to couple hydrodynamics to the nuclear network. |
 | `NUCLEAR_NETWORK_BE` | Uses the backward Euler method (1st-order) to solve the nuclear network. |
 | `NUCLEAR_NETWORK_TRBDF2` | Uses the esdirk23 method (3 stages, 2nd-order) to solve the nuclear network. |
+| `NUCLEAR_NETWORK_LU` | Solves the linear systems of the Newton iterations of the nuclear network with a direct LU factorization with partial pivoting (default). |
+| `NUCLEAR_NETWORK_BICGSTAB` | Solves the linear systems of the Newton iterations of the nuclear network with an unpreconditioned BiCGSTAB method, with tolerance `nn_ltol` and at most `nn_max_lin_iter` iterations. |
 | `nn_nltol_make=1e-13_rp` | Tolerance of the nonlinear solver used in the nuclear network calculation. |
 | `nn_ltol_make=1e-13_rp` | Tolerance of the iterative linear solver (bicgstab) used in the nuclear network calculation. |
 | `nn_Tmin_make=1e6_rp` | Minimum temperature to activate the network. Note that the network clamps $T_9$ to 10. |
