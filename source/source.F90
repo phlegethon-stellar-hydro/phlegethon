@@ -15349,7 +15349,7 @@ contains
         lgrid%temp(i,j,k) = T
 #elif defined(PIG_XVAR_EOS)
         T = lgrid%temp(i,j,k)
-        tmp = lgrid%prim(i_as1,i,j,k)
+        tmp = lgrid%state(i_rhoas1,i,j,k)*inv_rho
 #ifdef USE_FASTEOS       
         call pig_xvar_rhoe_given(rho,eint*inv_rho,T,tmp,p,sound,.true.)
         lgrid%gammaf(i_gammae,i,j,k) = p/eint+rp1
