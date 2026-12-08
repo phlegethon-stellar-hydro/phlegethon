@@ -397,7 +397,7 @@ module source
 #error "choose only one of NUCLEAR_NETWORK_LU and NUCLEAR_NETWORK_BICGSTAB"
 #endif
 #if !defined(NUCLEAR_NETWORK_LU) && !defined(NUCLEAR_NETWORK_BICGSTAB)
-#define NUCLEAR_NETWORK_LU
+#define NUCLEAR_NETWORK_BICGSTAB
 #endif
 
  real(kind=rp), parameter :: nn_nltol = &
